@@ -1,0 +1,42 @@
+{
+  "name": "another-pi-web",
+  "private": true,
+  "license": "MIT",
+  "description": "Local browser workbench for Pi",
+  "type": "module",
+  "bin": {
+    "another-pi-web": "bin/another-pi-web.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "homepage": "https://github.com/NekoCCN/Another-Pi-Web#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NekoCCN/Another-Pi-Web.git"
+  },
+  "bugs": {
+    "url": "https://github.com/NekoCCN/Another-Pi-Web/issues"
+  },
+  "keywords": [
+    "pi-coding-agent",
+    "bun",
+    "local-first",
+    "workbench"
+  ],
+  "files": [
+    "bin/*.js",
+    "bin/service-windows.wsf",
+    "dist/app.js",
+    "dist/link-page.js",
+    "dist/server.js",
+    "dist/link-runtime.js",
+    "native/web-genui*.mjs",
+    "native/web-send-file.mjs",
+    "public",
+    "native/web-pi.mjs",
+    "native/web-pi-history.mjs",
+    "native/web-pi-account.mjs",
+    "native/web-pi-terminal.mjs"
+  ]
+}
