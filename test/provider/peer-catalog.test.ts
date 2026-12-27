@@ -69,6 +69,23 @@ test("profile restrictions and ambiguous server names never forward settings or 
     rows = await scan();
     expect(rows.some(row => row.kind === "skill" && row.alias)).toBe(false);
     expect(JSON.stringify(rows)).not.toContain("PEER_SKILL_TEXT");
+    for (const header of ['[plugins._default]\nenabled=false', '[features]\nplugins=false', 'plugins=false',
+      '[plugins."studio@lab"]\nenabled=false', 'plugins."studio@lab"=false']) {
+      await file(join(root, "config.toml"), header);
+      expect((await scan()).some(row => row.alias || row.body)).toBe(false);
+    }
+    await file(join(root, "config.toml"), '[plugins._default]\nenabled=false\n[plugins."studio@lab"]\nenabled=true\n' +
+      '[plugins."studio@lab".mcp_servers.lookup]\ndisabled_tools=["secret"]');
+    rows = await scan();
+    expect(rows.find(item => item.name === "lookup")?.reason).toBe("policy");
+    expect(rows.find(item => item.name === "visitor")?.alias).toBe("codex-visitor");
+    const yaml = join(base, "skills", "visitor", "agents", "openai.yaml");
+    for (const text of ["policy: {", "policy: broken", "policy:\n  allow_implicit_invocation: bad"]) {
+      await file(yaml, text);
+      expect((await scan()).find(item => item.name === "visitor")?.reason).toBe("policy");
+    }
+    await file(yaml, "interface:\n  display_name: Visitor\n");
+    expect((await scan()).find(item => item.name === "visitor")?.alias).toBe("codex-visitor");
     await file(join(root, "config.toml"), "{broken");
     expect((await scan()).some(item => item.alias || item.body)).toBe(false);
   } finally { await rm(home, { recursive: true, force: true }); }

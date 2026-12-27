@@ -144,6 +144,7 @@ export function openPluginBridge(api: Api, dialog: HTMLDialogElement, session: S
     for (const row of selected.values()) {
       const line = el("div", "bridge-row");
       line.append(el("strong", "break", invocation(row)), hint([row.from, row.kind === "mcp" && row.url].filter(Boolean).join(" · ")));
+      if (row.explicitOnly) line.append(hint(tr("仅手动调用", "Explicit invocation only")));
       if (list(row.references).length) line.append(hint(list(row.references).join(" · ")));
       rows.append(line);
     }
@@ -202,6 +203,7 @@ export function openPluginBridge(api: Api, dialog: HTMLDialogElement, session: S
         const title = el("div", "row");
         title.append(el("span", "bridge-kind", kinds.get(str(row.kind))), el("strong", "break", str(row.name)));
         name.append(title, hint([row.from, row.alias ? invocation(row) : reasons.get(str(row.reason))].filter(Boolean).join(" · ")));
+        if (row.explicitOnly) name.append(hint(tr("仅手动调用", "Explicit invocation only")));
         if (row.description) name.append(hint(str(row.description)));
         if (row.local) {
           name.append(hint(row.local === "disabled" ? tr("本机同名服务已停用", "Local namesake disabled")

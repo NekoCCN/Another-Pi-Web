@@ -14,14 +14,18 @@
 | 类型 | 处理方式 |
 | --- | --- |
 | 技能 | 通过 Pi 的 `--skill` 载入独立副本。支持正文里直接引用的 `references/` 或 `docs/` 下的 Markdown 和纯文本。预览时可点文件名核对。 |
-| 提示模板 | 通过 Pi 的 `--prompt-template` 加载。使用 Pi 参数语法，带命名参数的模板建议先在预览里填写并检查。不会运行模板里的 shell 指令。 |
+| 提示模板 | 通过 Pi 的 `--prompt-template` 加载。使用 Pi 参数语法，带命名参数的模板建议先在预览里填写并检查。预览时工作台不会执行模板里的 shell 指令。 |
 | MCP | 仅转接无需凭据、无额外连接或工具策略且使用常规路径的 HTTPS 或回环 HTTP 地址。确认新建会话后，Pi 通过扩展 API 注册服务。 |
 | 已有同名 MCP | 显示本机个人配置中的匹配情况，点「本机 MCP」查看实际连接。地址或启动命令相同也可能使用不同身份。不会在平台间传递令牌、请求头、环境变量或启动命令。 |
 | Codex 钩子和应用 | 仅显示来源和不可加载的原因。Codex 的应用授权、运行钩子和专用 API 需要 Codex 运行环境。 |
 
+## 仅手动调用
+
+[Pi 的 `disable-model-invocation: true`](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/skills.md) 和 [Codex 的 `policy.allow_implicit_invocation: false`](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/skills/src/assets/samples/skill-creator/references/openai_yaml.md) 会保留到目标会话。列表和确认页显示「仅手动调用」。从技能菜单选择或输入 `$技能名` 后才会向模型提供这个技能。手动追加到草稿的正文仍会随消息发送。
+
 ## 从哪里读取
 
-按 `CODEX_WEB_CLI_AGENT_DIR`、`CODEX_HOME`、`~/.codex` 的顺序选取一个目录。读取用户 `skills/`、`prompts/`、`config.toml`，以及 `plugins/cache/<市场>/<插件>/<版本>/` 下的本地插件清单。支持 `.codex-plugin/plugin.json` 和兼容的 `.claude-plugin/plugin.json`。缓存可包含多个版本，请核对来源。
+按 `CODEX_WEB_CLI_AGENT_DIR`、`CODEX_HOME`、`~/.codex` 的顺序选取一个目录。读取用户 `skills/`、`prompts/`、`config.toml`，以及 `plugins/cache/<市场>/<插件>/<版本>/` 下的本地插件清单。支持 `.codex-plugin/plugin.json` 和兼容的 `.claude-plugin/plugin.json`。缓存可包含多个版本，请核对来源。尊重个人配置中的 `features.plugins`、`plugins._default.enabled` 和单个插件开关。单独配置过工具权限的插件 MCP 需在原平台使用。
 
 仅检查所选的个人目录。使用自定义路径时，请在启动这个工作台的环境中设置对应变量。不会在当前项目中自动搜寻或安装对方的插件。
 

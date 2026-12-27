@@ -68,7 +68,7 @@ export class PeerPlugins {
 
   async stage() {
     try {
-      for (const { alias, kind, body, description, url, references } of this.selected) {
+      for (const { alias, kind, body, description, url, references, explicitOnly } of this.selected) {
         if (!alias) throw changed();
         if (kind === "mcp" && url) this.servers[alias] = { url };
         else if (kind === "prompt" && body) {
@@ -87,7 +87,8 @@ export class PeerPlugins {
             await writeFile(target, text, { mode: 0o600, flag: "wx" });
           }
           const details = description || alias;
-          await writeFile(path, "---\nname: " + alias + "\ndescription: " + JSON.stringify(details) + "\n---\n" + body + "\n",
+          await writeFile(path, "---\nname: " + alias + "\ndescription: " + JSON.stringify(details) +
+            (explicitOnly ? "\ndisable-model-invocation: true" : "") + "\n---\n" + body + "\n",
             { mode: 0o600, flag: "wx" });
           this.skills.push(path);
         } else throw changed();

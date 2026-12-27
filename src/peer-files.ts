@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { opendir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { dedicatedCommands, terminalOnlyCommands } from "./command-ownership.ts";
-import { record, type WireObject } from "./protocol.ts";
+import { object, record, type WireObject } from "./protocol.ts";
 import { downloadWorkspaceFile } from "./workspace-download.ts";
 
 const key = randomBytes(32);
@@ -16,6 +16,7 @@ export type Resource = {
   id: string; kind: Kind; name: string; from: string; description: string;
   local?: "disabled" | "name" | "target";
   references?: Record<string, string>;
+  explicitOnly?: true;
   alias?: string; body?: string; url?: string; reason?: "native" | "policy" | "credentials";
 };
 
@@ -82,7 +83,8 @@ export class PeerFiles {
       this.#budget -= size;
       return new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer());
     } catch (error) {
-      if ((error as { status?: number }).status !== 404) this.incomplete = true;
+      if ((error as { status?: number }).status === 404) return null;
+      this.incomplete = true;
     }
   }
 
@@ -107,13 +109,14 @@ export class PeerFiles {
     this.add(kind, from, name, { reason: "native" });
   }
 
-  servers(from: string, servers: unknown, disabled = false) {
+  servers(from: string, servers: unknown, disabled = false, policy: WireObject = {}) {
     for (const [name, item] of Object.entries(record(servers))) {
       if (this.full) break;
       if (!/^[a-z0-9][a-z0-9._-]{0,79}$/iu.test(name)) continue;
       const config = record(item);
-      const url = portableUrl(config);
-      const reason = disabled || config.enabled === false ? "policy" : config.command ? "native" : "credentials";
+      const blocked = disabled || config.enabled === false || Object.hasOwn(policy, name);
+      const url = !blocked && portableUrl(config);
+      const reason = blocked ? "policy" : config.command ? "native" : "credentials";
       const alias = this.prefix + "_" + name.toLowerCase().replace(/[.-]/gu, "_").slice(0, 38) + "_" + digest([from, name, url]).slice(0, 8);
       const local = record(this.localServers[name]);
       const target = typeof config.command === "string" && config.command === local.command &&
@@ -121,7 +124,7 @@ export class PeerFiles {
         typeof config.url === "string" && config.url === local.url;
       this.add("mcp", from, name, {
         ...(Object.hasOwn(this.localServers, name) && { local: local.enabled === false ? "disabled" : target ? "target" : "name" }),
-        ...(url && !disabled ? { alias, url, description: new URL(url).origin } : { reason }),
+        ...(url ? { alias, url, description: new URL(url).origin } : { reason }),
       });
     }
   }
@@ -158,13 +161,31 @@ export class PeerFiles {
     const description = clean(meta.description, 440);
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/gu, "-").slice(0, 54).replace(/^-|-$/gu, "");
     const alias = this.prefix + "-" + (slug || digest([from, name]).slice(0, 8));
-    const restricted = (Object.hasOwn(meta, "disable-model-invocation") && meta["disable-model-invocation"] !== false) ||
+    let explicitOnly = kind === "skill" && meta["disable-model-invocation"] === true;
+    const restricted = (!explicitOnly && Object.hasOwn(meta, "disable-model-invocation") && meta["disable-model-invocation"] !== false) ||
       (Object.hasOwn(meta, "user-invocable") && meta["user-invocable"] !== true) ||
       ["allowed-tools", "hooks", "context", "agent"].some(key => Object.hasOwn(meta, key));
     if (disabled || restricted || kind === "skill" && [name, path, dirname(path), from.split(" · ")[0].split("@")[0] + ":" + name]
       .some(key => this.disabledSkills.has(key))) return this.add(kind, from, name, { reason: "policy" });
+    if (kind === "skill") {
+      // Missing metadata means automatic selection is allowed. Unreadable policy does not.
+      const yaml = await this.text(join(dirname(path), "agents", "openai.yaml"), 64 * 1024);
+      if (yaml !== null) try {
+        if (!yaml) throw new Error();
+        const metadata = object.parse(Bun.YAML.parse(yaml));
+        if (metadata.policy !== undefined) {
+          const policy = object.parse(metadata.policy);
+          if (Object.keys(policy).some(key => key !== "allow_implicit_invocation") ||
+              typeof policy.allow_implicit_invocation !== "boolean") throw new Error();
+          explicitOnly ||= !policy.allow_implicit_invocation;
+        }
+      } catch {
+        this.incomplete = true;
+        return this.add(kind, from, name, { reason: "policy" });
+      }
+    }
     const references = kind === "skill" ? await this.#references(path, body) : undefined;
-    this.add(kind, from, name, { description, body, references,
+    this.add(kind, from, name, { description, body, references, ...(explicitOnly && { explicitOnly: true }),
       ...(kind === "prompt" && reserved.has(alias) ? { reason: "native" as const } : { alias }) });
   }
 
