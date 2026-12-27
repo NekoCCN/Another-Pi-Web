@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { link, mkdir, symlink } from "node:fs/promises";
+import { link, mkdir, rename, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { array, record } from "../../src/protocol.ts";
 import { http } from "./http.ts";
@@ -163,4 +163,39 @@ native("portable MCP registration connects only after confirmation and carries n
       expect(f.requests).toHaveLength(0);
     } finally { await app.stop(); }
   } finally { mock.stop(true); await f.close(); }
+}, 30_000);
+
+native("Pi rejects a shadowed peer command on open, reload and send and recovers once the collision is gone", async () => {
+  const f = await loopback();
+  try {
+    await install(f.root);
+    const app = await http(f);
+    try {
+      const sessionId = record((await app.api("sessions", { cwd: f.cwd })).session).id;
+      const page = await app.api("plugin-bridge", { action: "list", sessionId });
+      const ids = array(page.items).map(record).filter(row => row.alias && row.kind !== "mcp").map(row => row.id);
+      const start = { action: "start", ids, sessionId, confirmed: true };
+      const local = join(f.profile, "prompts", "codex-inspect.md");
+      const parked = join(f.root, "disabled.md");
+      await file(local, "SHADOWED_TEXT");
+      expect((await app.api("plugin-bridge", start, 409)).code).toBe("plugin_conflict");
+      await rename(local, parked);
+      const path = "sessions/" + record((await app.api("plugin-bridge", start, 201)).session).id;
+      const reload = (status: number) => app.api(path + "/provider-actions", { action: "reload" }, status);
+      await rename(parked, local);
+      expect((await reload(409)).code).toBe("plugin_conflict");
+      const command = { action: "command", invocation: "/codex-inspect", arguments: "test" };
+      for (const action of [command, { action: "prompt", message: "/codex-inspect" }]) {
+        expect((await app.api(path + "/actions", action, 409)).code).toBe("plugin_conflict");
+      }
+      expect(f.requests).toHaveLength(0);
+      await rename(local, parked);
+      expect((await reload(200)).reloaded).toBe(true);
+      const incoming = f.next("request");
+      await app.api(path + "/actions", command);
+      const text = JSON.stringify(await incoming);
+      expect(text).toContain("PEER_TEMPLATE_TEXT");
+      expect(text).not.toContain("SHADOWED_TEXT");
+    } finally { await app.stop(); }
+  } finally { await f.close(); }
 }, 30_000);

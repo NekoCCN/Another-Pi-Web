@@ -58,6 +58,8 @@ export class RequestError extends Error {
 }
 
 const serviceErrors = new Map([
+  ["plugin_conflict", tr("Pi 未载入已选的 Codex 资源。请移除重名项后重载，或另开会话。",
+    "Pi did not load the selected Codex resources. Remove conflicting entries and reload, or start another session.")],
   ["workspace_refused", tr("目录不可用。", "Directory unavailable.")],
   ["workspace_confirmation_stale", tr("目录已变化，请重新打开。", "Directory changed. Open it again.")],
   ["workspace_confirmation_limit", tr("操作太多，请稍后重试。", "Too many requests. Try again shortly.")],

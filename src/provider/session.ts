@@ -96,21 +96,26 @@ export class PiSession {
       durableSessionId: this.source.id, attachments: 1 };
   }
 
+  async #checkPlugins(timeout?: number, skill = false) {
+    const { plugins } = this;
+    if (!skill && !plugins?.skills.length && !plugins?.prompts.length) return [];
+    const commands = array((await this.#peer.request("get_commands", {}, timeout)).commands).map(record);
+    if (plugins) for (const path of [...plugins.skills, ...plugins.prompts]) {
+      const isSkill = basename(path) === "SKILL.md";
+      const name = isSkill ? "skill:" + basename(dirname(path)) : basename(path, ".md");
+      const found = commands.filter(item => item.name === name);
+      if (found.length !== 1 || found[0].source !== (isSkill ? "skill" : "prompt") ||
+          record(found[0].sourceInfo).path !== path) {
+        throw new WebError(409, "plugin_conflict", "Pi 未载入已选的 Codex 资源。请移除重名项后重载，或另开会话。");
+      }
+    }
+    return commands;
+  }
+
   async open(timeout: number) {
     try {
       const state = await this.#state(timeout);
-      if (this.plugins?.skills.length || this.plugins?.prompts.length) {
-        const commands = array((await this.#peer.request("get_commands", {}, timeout)).commands).map(record);
-        for (const path of [...this.plugins.skills, ...this.plugins.prompts]) {
-          const skill = basename(path) === "SKILL.md";
-          const name = skill ? "skill:" + basename(dirname(path)) : basename(path, ".md");
-          const found = commands.filter(item => item.name === name);
-          if (found.length !== 1 || found[0].source !== (skill ? "skill" : "prompt") ||
-              record(found[0].sourceInfo).path !== path) {
-            throw new WebError(409, "plugin_conflict", "Pi 未独立载入所选资源，请检查重名或改用草稿。");
-          }
-        }
-      }
+      await this.#checkPlugins(timeout);
       this.#ready = true;
       if (state.sessionName) this.#autoTitle = false;
       return { sessionId: this.route, state, attached: false };
@@ -397,7 +402,11 @@ export class PiSession {
       return { path };
     }
     if (action === "reload") {
-      const receipt = await this.#mcp.reload(() => this.#extension("reload", {}, 45_000));
+      const receipt = await this.#mcp.reload(async () => {
+        const result = await this.#extension("reload", {}, 45_000);
+        await this.#checkPlugins();
+        return result;
+      });
       this.#notify({ type: "loaded_surfaces_changed" });
       return receipt;
     }
@@ -437,9 +446,11 @@ export class PiSession {
     const send = async () => {
       let message = str(fields.message);
       const skill = /^\$([a-zA-Z0-9-]{1,64})(?:\s|$)/u.exec(message);
-      if (skill) {
-        const { commands } = await this.#peer.request("get_commands");
-        if (array(commands).some(command => record(command).name === "skill:" + skill[1])) message = "/skill:" + message.slice(1);
+      // A reload can replace a temporary resource with a same-name local file.
+      if (skill || this.plugins) {
+        const commands = await this.#checkPlugins(timeout, !!skill);
+        if (this.#mcp.busy) throw busy();
+        if (skill && commands.some(command => command.name === "skill:" + skill[1])) message = "/skill:" + message.slice(1);
       }
       if (message.startsWith("/" + this.#channel)) throw unsupported();
       if (this.#userShell.busy) throw busy();
