@@ -1,0 +1,74 @@
+import { realpath } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
+import { array, record, type WireObject } from "./protocol.ts";
+import { inside, PeerFiles } from "./peer-files.ts";
+
+function asset(base: string, path: unknown) {
+  if (typeof path !== "string" || !path || path.length > 320 || isAbsolute(path) || /[\\:\p{Cc}\p{Cf}]/u.test(path)) return;
+  const resolved = resolve(base, path);
+  if (inside(base, resolved)) return resolved;
+}
+
+async function plugin(files: PeerFiles, base: string, key: string, version: string, disabled: boolean) {
+  const manifest = await files.json(join(base, ".codex-plugin", "plugin.json"))
+    ?? await files.json(join(base, ".claude-plugin", "plugin.json"));
+  if (!manifest || typeof manifest.name !== "string") return;
+  const from = key + " · " + version;
+  for (const [kind, sources] of [["skill", manifest.skills ?? "skills"], ["prompt", manifest.commands ?? "commands"]] as const) {
+    for (const source of (Array.isArray(sources) ? sources : [sources]).slice(0, 64)) {
+      const path = asset(base, source);
+      if (!path) { files.incomplete = true; continue; }
+      await files.documents(kind, from, path, 7, undefined, disabled);
+    }
+  }
+  const sources = manifest.mcpServers ?? ".mcp.json";
+  for (const source of (Array.isArray(sources) ? sources : [sources]).slice(0, 32)) {
+    const path = asset(base, source);
+    const config = path ? await files.json(path) : record(source);
+    if (config) files.servers(from, config.mcpServers ?? config, disabled);
+  }
+  if (manifest.hooks || await files.text(join(base, "hooks", "hooks.json"))) files.native("hook", from, manifest.name);
+  if (manifest.apps || await files.text(join(base, ".app.json"))) files.native("app", from, manifest.name);
+}
+
+export async function peerCatalog(env: NodeJS.ProcessEnv, signal: AbortSignal, profile?: string) {
+  const home = env.HOME || env.USERPROFILE;
+  const configured = env.CODEX_WEB_CLI_AGENT_DIR || env.CODEX_HOME || (home && join(home, ".codex"));
+  const root = configured && isAbsolute(configured) ? resolve(configured) : "";
+  const files = new PeerFiles(root, "codex", signal);
+  if (!root || await realpath(root).catch(() => "") !== root) return files;
+  if (profile && isAbsolute(profile) && await realpath(profile).catch(() => "") === profile) {
+    const local = new PeerFiles(profile, "", signal);
+    files.localServers = record((await local.json(join(profile, "mcp.json")))?.mcpServers);
+  }
+  const text = await files.text(join(root, "config.toml"));
+  let config: WireObject = {};
+  if (text) try { config = record(Bun.TOML.parse(text)); } catch { files.incomplete = true; }
+  const blocks = record(config.skills).config;
+  if (blocks !== undefined && !Array.isArray(blocks)) files.incomplete = true;
+  for (const block of array(blocks).map(record)) {
+    if (block.enabled === true) continue;
+    if (block.enabled !== false) files.incomplete = true;
+    if (typeof block.path === "string") files.disabledSkills.add(resolve(root, block.path));
+    else if (typeof block.name === "string") files.disabledSkills.add(block.name);
+    else files.incomplete = true;
+  }
+  const policyUnknown = files.incomplete;
+  await files.documents("skill", "Codex", join(root, "skills"), 7, undefined, policyUnknown);
+  await files.documents("prompt", "Codex", join(root, "prompts"), 0, undefined, policyUnknown);
+  files.servers("Codex", config.mcp_servers, policyUnknown);
+  const settings = record(config.plugins);
+  for (const market of await files.entries(join(root, "plugins", "cache"))) {
+    if (!market.directory || market.name.startsWith(".")) continue;
+    for (const entry of await files.entries(market.path)) {
+      if (!entry.directory || entry.name.startsWith(".")) continue;
+      const key = entry.name + "@" + market.name;
+      for (const version of await files.entries(entry.path)) {
+        if (!version.directory || version.name.startsWith(".")) continue;
+        const enabled = record(settings[key]).enabled;
+        await plugin(files, version.path, key, version.name, policyUnknown || enabled !== undefined && enabled !== true);
+      }
+    }
+  }
+  return files;
+}
