@@ -10,10 +10,39 @@ function asset(base: string, path: unknown) {
 }
 
 async function plugin(files: PeerFiles, base: string, key: string, version: string, disabled: boolean, mcpPolicy?: unknown) {
-  const manifest = await files.json(join(base, ".codex-plugin", "plugin.json"))
-    ?? await files.json(join(base, ".claude-plugin", "plugin.json"));
-  if (!manifest || typeof manifest.name !== "string") return;
   const from = key + " · " + version;
+  const root = await files.json(join(base, "plugin.json"));
+  if (root === undefined) return;
+  // Codex reserves root manifests bearing an Agent Plugins schema, even an
+  // unsupported one. A colocated legacy manifest must not override it.
+  if (typeof root?.$schema === "string" && root.$schema.startsWith("https://agent-plugins.org/schemas/")) {
+    if (root.$schema !== "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json" ||
+        typeof root.name !== "string" || root.name.length > 64 || !/^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u.test(root.name)) {
+      files.incomplete = true;
+      return;
+    }
+    for (const child of await files.entries(join(base, "skills"))) {
+      if (child.directory && !child.name.startsWith(".") && child.name !== "node_modules") {
+        await files.markdown("skill", from, join(child.path, "SKILL.md"), disabled);
+      }
+    }
+    const mcp = await files.json(join(base, "mcp.json"));
+    if (mcp) {
+      if (mcp.$schema === "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json" && object.safeParse(mcp.mcpServers).success) {
+        files.servers(from, mcp.mcpServers, disabled, record(mcpPolicy));
+      } else files.incomplete = true;
+    }
+    const extensions = record(record(root.extensions)["com.openai"]);
+    if (extensions.hooks) files.native("hook", from, root.name);
+    if (extensions.apps) files.native("app", from, root.name);
+    return;
+  }
+  let manifest;
+  for (const folder of [".codex-plugin", ".claude-plugin", ".cursor-plugin"]) {
+    manifest = await files.json(join(base, folder, "plugin.json"));
+    if (manifest !== null) break;
+  }
+  if (!manifest || typeof manifest.name !== "string") return;
   for (const [kind, sources] of [["skill", manifest.skills ?? "skills"], ["prompt", manifest.commands ?? "commands"]] as const) {
     for (const source of (Array.isArray(sources) ? sources : [sources]).slice(0, 64)) {
       const path = asset(base, source);

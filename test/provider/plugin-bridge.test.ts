@@ -137,7 +137,11 @@ native("portable MCP registration connects only after confirmation and carries n
     return Response.json({ jsonrpc: "2.0", id, result });
   } });
   try {
-    await install(f.root, mock.url.href + "mcp");
+    const { base } = await install(f.root);
+    const schemas = "https://agent-plugins.org/schemas/1.0.0/";
+    await file(join(base, "plugin.json"), JSON.stringify({ $schema: schemas + "plugin.schema.json", name: "studio" }));
+    await file(join(base, "mcp.json"), JSON.stringify({ $schema: schemas + "mcp.schema.json",
+      mcpServers: { lookup: { type: "streamable-http", url: mock.url.href + "mcp" } } }));
     const app = await http(f);
     try {
       const sessionId = record((await app.api("sessions", { cwd: f.cwd })).session).id;

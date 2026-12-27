@@ -90,3 +90,32 @@ test("profile restrictions and ambiguous server names never forward settings or 
     expect((await scan()).some(item => item.alias || item.body)).toBe(false);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
+
+test("Agent Plugins v1 owns direct skills and mcp.json, with no legacy fallback for newer schemas", async () => {
+  const home = await mkdtemp(join(tmpdir(), "agent-plugins-"));
+  try {
+    const { base } = await install(home);
+    const scan = async () => [...(await peerCatalog({ HOME: home }, new AbortController().signal)).rows.values()]
+      .filter(row => row.from.startsWith("studio@lab"));
+    const manifest = join(base, "plugin.json");
+    await file(manifest, '{"name":"unrelated"}');
+    expect((await scan()).some(row => row.name === "inspect")).toBe(true);
+    const schemas = "https://agent-plugins.org/schemas/1.0.0/";
+    await file(manifest, JSON.stringify({ $schema: schemas + "plugin.schema.json", name: "studio",
+      extensions: { "com.openai": { hooks: "./hooks.json" } } }));
+    await file(join(base, "skills", "one", "two", "SKILL.md"), "NESTED");
+    await file(join(base, "mcp.json"), JSON.stringify({ $schema: schemas + "mcp.schema.json", mcpServers: {
+      fresh: { type: "streamable-http", url: "https://example.org/mcp" },
+      private: { type: "streamable-http", url: "https://example.org/mcp", headers: { "X-Key": "SECRET" } },
+    } }));
+    const rows = await scan();
+    expect(rows.filter(row => row.alias).map(row => row.name).sort()).toEqual(["fresh", "visitor"]);
+    expect(rows.find(row => row.name === "private")?.reason).toBe("credentials");
+    expect(rows.some(row => row.kind === "hook")).toBe(true);
+    expect(JSON.stringify(rows)).not.toMatch(/SECRET|NESTED|PEER_TEMPLATE_TEXT/u);
+    await file(join(base, "mcp.json"), '{"mcpServers":{"bad":{"url":"https://example.org/mcp"}}}');
+    expect((await scan()).some(row => row.kind === "mcp")).toBe(false);
+    await file(manifest, JSON.stringify({ $schema: "https://agent-plugins.org/schemas/2.0.0/plugin.schema.json", name: "studio" }));
+    expect(await scan()).toEqual([]);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});

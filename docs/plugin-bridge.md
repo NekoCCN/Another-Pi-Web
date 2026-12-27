@@ -25,7 +25,7 @@
 
 ## 从哪里读取
 
-按 `CODEX_WEB_CLI_AGENT_DIR`、`CODEX_HOME`、`~/.codex` 的顺序选取一个目录。读取用户 `skills/`、`prompts/`、`config.toml`，以及 `plugins/cache/<市场>/<插件>/<版本>/` 下的本地插件清单。支持 `.codex-plugin/plugin.json` 和兼容的 `.claude-plugin/plugin.json`。缓存可包含多个版本，请核对来源。尊重个人配置中的 `features.plugins`、`plugins._default.enabled` 和单个插件开关。单独配置过工具权限的插件 MCP 需在原平台使用。
+按 `CODEX_WEB_CLI_AGENT_DIR`、`CODEX_HOME`、`~/.codex` 的顺序选取一个目录。读取用户 `skills/`、`prompts/`、`config.toml`，以及 `plugins/cache/<市场>/<插件>/<版本>/` 下的本地插件清单。按 [Codex 0.180 的清单优先级](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/utils/plugins/src/plugin_namespace.rs) 识别 [Agent Plugins v1](https://developers.openai.com/plugins/build/plugins) 根目录 `plugin.json`、直接子目录 `skills/<技能>/SKILL.md` 和 `mcp.json`。兼容 `.codex-plugin`、`.claude-plugin`、`.cursor-plugin` 下的旧版 `plugin.json`。缓存可包含多个版本，请核对来源。尊重个人配置中的 `features.plugins`、`plugins._default.enabled` 和单个插件开关。单独配置过工具权限的插件 MCP 需在原平台使用。
 
 仅检查所选的个人目录。使用自定义路径时，请在启动这个工作台的环境中设置对应变量。不会在当前项目中自动搜寻或安装对方的插件。
 

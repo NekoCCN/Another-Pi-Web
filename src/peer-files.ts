@@ -90,6 +90,7 @@ export class PeerFiles {
 
   async json(path: string) {
     const text = await this.text(path);
+    if (text === null) return null;
     if (text) try {
       const value = JSON.parse(text);
       if (value && typeof value === "object" && !Array.isArray(value)) return record(value);
