@@ -32,7 +32,7 @@ ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun run start
 | 详情 → **模型** | 筛选和切换模型，按本浏览器固定的顺序前后轮换。`/scoped-models` 可读取[Pi CLI 的轮换范围](docs/pi-tree-models.md#管理-pi-cli-的轮换范围)，复制到浏览器，或确认后保存全局规则供新会话使用 |
 | 详情 → **工具** | 选择允许的工具、处理审批、设置投递和重试、重载资源、导出 HTML。更改全局设置前会提示其影响 |
 | 工具 → **MCP 服务与工具** | `/mcp` 查看连接、工具数和[个人配置](docs/pi-mcp.md)，可启停服务、调整可见性和重连。支持符合要求的同源 HTTP 服务登录和本机退出。跨域与自定义认证请使用 Pi 终端 |
-| 工具 → **Pi 扩展包与资源** | `/packages`、`/plugins`、`/config` [筛选和启停包内资源](docs/pi-packages.md)。`/trust` 查看和保存[当前目录的信任决定](docs/pi-trust.md) |
+| 工具 → **Pi 扩展包与资源** | `/packages`、`/plugins`、`/config` [注册本地包、筛选和启停包内资源](docs/pi-packages.md)。`/trust` 查看和保存[当前目录的信任决定](docs/pi-trust.md) |
 | 工具 → **历史检查与导入导出** | `/history-check`、`/import` 和 `/export` 可检查日志、导入独立副本、[导出分支或整棵会话树](docs/pi-history.md) |
 | 工具 → **llama.cpp** | `/llama` 使用 Pi 配置的[本机模型路由](docs/pi-local.md)，可加载、卸载、同步、下载和暂停 |
 | 工具 → **分享对话正文** | `/share` 先生成可编辑的文字副本，选择复制、下载、系统分享或[发布非公开 Gist](docs/pi-local.md#分享前先检查正文)。`/bug` 和 `/debug` 生成本机诊断 ZIP |

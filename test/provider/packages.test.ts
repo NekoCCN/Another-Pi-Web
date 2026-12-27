@@ -165,3 +165,55 @@ local("Pi package writes require foreground loopback, current opaque identifiers
     await app.api(endpoint, inspect, 403);
   }, { ANOTHER_PI_WEB_MANAGED_SERVICE: "1" });
 }, 35_000);
+
+local("local package registration is offline, opt-in and reversible without dropping filters or files", async () => {
+  await fixture(async (f, { api }, endpoint, settings) => {
+    const name = "packages/local-one", dir = join(f.profile, name);
+    const script = join(dir, "extensions/example.js");
+    const marker = join(f.root, "never-executed");
+    await Bun.write(join(dir, "package.json"), JSON.stringify({ version: "3.1.2", scripts: { install: "touch " + marker },
+      pi: { prompts: ["prompts"], extensions: ["extensions"] } }));
+    await Bun.write(script, 'import fs from "node:fs"; fs.writeFileSync(' + JSON.stringify(marker) + ', "unexpected")');
+    await Bun.write(join(dir, "prompts/draft.md"), "demo");
+    await Bun.write(join(f.profile, "packages/other/package.json"), '{"version":"1.0.0"}');
+    await Bun.write(join(f.profile, "packages/other/prompts/other.md"), "other");
+    await symlink(dir, join(f.profile, "packages/alias"));
+    await Bun.write(join(f.profile, "packages/invalid/package.json"), '{"pi":{"extensions":["../local-one"]}}');
+    const start = await readFile(settings, "utf8");
+    const link = (view: WireObject, enabled: boolean, source = name) => ({ action: "packageSet", enabled, confirmed: true,
+      registration: true, revision: view.revision, id: record(group(view, source).registration).id });
+    const catalog = await api(endpoint, inspect);
+    expect(group(catalog, name)).toMatchObject({ version: "3.1.2", registration: { registered: false } });
+    expect(group(catalog, "packages/alias")).toBeUndefined();
+    expect(group(catalog, "packages/invalid")).toBeUndefined();
+    expect(rows(group(catalog, name).resources)).toHaveLength(2);
+    expect(resource(catalog, "prompts/draft.md")).toMatchObject({ editable: false, enabled: false });
+    const add = link(catalog, true);
+    for (const unsafe of [{ confirmed: false }, { source: "../other" }, { registration: false }]) {
+      await api(endpoint, { ...add, ...unsafe }, 400);
+    }
+    await api(endpoint, { ...add, registration: undefined }, 409);
+    await api(endpoint, toggle(catalog, "prompts/draft.md"), 409);
+    await writeFile(script, "throw new Error('never run');");
+    await api(endpoint, add, 409);
+    expect(await readFile(settings, "utf8")).toBe(start);
+    const added = await api(endpoint, link(await api(endpoint, inspect), true));
+    expect(record(group(added, name).registration).registered).toBe(true);
+    expect((await Bun.file(settings).json()).packages).toEqual([{
+      source: "./" + name, extensions: [], prompts: [], skills: [], themes: [],
+    }]);
+    expect(resource(added, "prompts/draft.md")).toMatchObject({ editable: true, enabled: false });
+    const active = await api(endpoint, toggle(added, "prompts/draft.md"));
+    expect(resource(active, "prompts/draft.md").enabled).toBe(true);
+    const other = await api(endpoint, link(active, true, "packages/other"));
+    await api(endpoint, link(active, false), 409);
+    const removed = await api(endpoint, link(other, false));
+    expect(record(group(removed, name).registration).registered).toBe(false);
+    expect((await Bun.file(settings).json()).packages[0].source).toBe("./packages/other");
+    const empty = await api(endpoint, link(removed, false, "packages/other"));
+    expect((await Bun.file(settings).json()).packages).toEqual([]);
+    expect(record(group(empty, "packages/other").registration).registered).toBe(false);
+    expect(await Bun.file(script).text()).toContain("never run");
+    expect(await Bun.file(marker).exists()).toBe(false);
+  });
+}, 40_000);

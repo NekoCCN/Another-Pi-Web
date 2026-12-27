@@ -660,6 +660,8 @@ interactive("Pi /packages and /trust at 320px show local resources, respect canc
     await Bun.write(join(f.profile, "pi.example/package.json"), '{"version":"4.5.6"}');
     await Bun.write(join(f.profile, "pi.example/prompts/review.md"), "A");
     await Bun.write(join(f.profile, "pi.example/prompts/next.md"), "B");
+    await Bun.write(join(f.profile, "packages/review-kit/package.json"), '{"version":"1.0.0"}');
+    await Bun.write(join(f.profile, "packages/review-kit/prompts/example.md"), "Offline example");
     await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome!, url: false }, width: 320, height: 740 });
     await seedOpenedSessions(browser, app.url, [id]);
     await browser.cdp("Emulation.setDeviceMetricsOverride", { width: 320, height: 740, mobile: true, deviceScaleFactor: 1 });
@@ -670,7 +672,7 @@ interactive("Pi /packages and /trust at 320px show local resources, respect canc
     browser.addEventListener("Page.javascriptDialogOpening", event => {
       const { data } = event as unknown as MessageEvent<{ type: string; message: string }>;
       confirmations.push(data.message);
-      void browser.cdp("Page.handleJavaScriptDialog", { accept: data.type === "confirm" && [2, 4, 5].includes(confirmations.length) });
+      void browser.cdp("Page.handleJavaScriptDialog", { accept: data.type === "confirm" && [2, 4, 5, 7, 8].includes(confirmations.length) });
     });
     await browser.navigate(app.url.href);
     const ui = controls(browser);
@@ -723,6 +725,23 @@ interactive("Pi /packages and /trust at 320px show local resources, respect canc
     await ui.wait(ui.select(trust) + "?.textContent.includes('当前目录 · 不信任')");
     expect(await Bun.file(trustFile).json()).toEqual({ [f.cwd]: false });
     expect(confirmations[4]).toContain("覆盖父目录");
+    await ui.click("#details-dialog [data-close]");
+    await ui.click("#prompt");
+    await browser.type("/packages");
+    await ui.click("#send-command");
+    const local = root + ' button[data-package-registration="packages/review-kit"]';
+    await ui.visible(local);
+    await ui.click(local, "注册本地包");
+    await eventually("declined registration", async () => confirmations.length === 6 ? true : undefined);
+    expect((await Bun.file(settings).json()).packages).toHaveLength(1);
+    await ui.click(local, "注册本地包");
+    await ui.wait(ui.select(local) + "?.textContent==='移除注册'");
+    expect((await Bun.file(settings).json()).packages[1].extensions).toEqual([]);
+    await ui.fits();
+    await ui.click(local, "移除注册");
+    await ui.wait(ui.select(local) + "?.textContent==='注册本地包'");
+    expect((await Bun.file(settings).json()).packages).toEqual([{ source: "./pi.example", prompts: ["prompts/review.md"] }]);
+    expect(await Bun.file(join(f.profile, "packages/review-kit/prompts/example.md")).text()).toBe("Offline example");
     expect(f.requests).toHaveLength(0);
     await ui.fits();
   } finally { override.mockRestore(); await app.stop(); await f.close(); }

@@ -102,6 +102,8 @@ function editPackage(raw, index, change) {
       if (current++ === index) {
         const part = raw.slice(start, token.index);
         const next = change(part.trim());
+        if (next === undefined) return value === "," ? raw.slice(0, start) + raw.slice(token.index + 1)
+          : raw.slice(0, index ? start - 1 : start) + raw.slice(token.index);
         return raw.slice(0, start) + part.replace(part.trim(), () => next) + raw.slice(token.index);
       }
       start = token.index + 1;
@@ -124,6 +126,34 @@ function patch(source, config, { index, kind, path }, enabled, editArray) {
   if (index < 0) return editArray(source, config, kind, items);
   return editArray(source, config, "packages", raw => editPackage(raw, index, part => typeof pkg === "string"
     ? JSON.stringify({ source: pkg, [kind]: items }) : editArray(part, pkg, kind, items)));
+}
+
+// Local registrations are limited to direct children of the personal packages
+// directory. Preview candidates through the same offline resolver, all types off.
+function localPackages(profile) {
+  const path = join(profile, "packages");
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return [];
+  if (!stat.isDirectory() || realpathSync(path) !== path || process.platform !== "win32" &&
+      (stat.mode & 0o022 || stat.uid !== process.getuid() && stat.uid !== 0)) denied();
+  const dir = opendirSync(path), entries = [];
+  try {
+    let count = 0;
+    for (let item; (item = dir.readSync());) {
+      if (++count > 256 || entries.length >= 64) denied();
+      if (item.isDirectory() && /^[\p{L}\p{N}][\p{L}\p{N}_.-]{0,79}$/u.test(item.name)) {
+        entries.push("./packages/" + item.name);
+      }
+    }
+  } finally { dir.closeSync(); }
+  return entries.sort();
+}
+
+function registration(source, config, { pkg, index }, editArray) {
+  if (index >= 0) return editArray(source, config, "packages", raw => editPackage(raw, index, () => undefined));
+  if (!config.packages) return editArray(source, config, "packages", [pkg]);
+  return editArray(source, config, "packages", raw =>
+    raw.slice(0, -1) + (config.packages.length ? "," : "") + JSON.stringify(pkg) + "]");
 }
 
 async function inventory(config, profile, root, PackageManager, snapshot) {
@@ -194,6 +224,33 @@ async function inventory(config, profile, root, PackageManager, snapshot) {
       group.status = "ready";
     } catch { partial = true; }
   }
+  const registrations = new Map();
+  let candidates = [];
+  try { candidates = localPackages(profile); } catch { partial = true; }
+  for (const local of candidates) {
+    const current = installed.get(local);
+    const part = local.slice(2).split("/").join(sep);
+    const index = current?.index ?? -1;
+    const pkg = current ? packages[index] : { source: local, extensions: [], prompts: [], skills: [], themes: [] };
+    if (current && (current.group.kind !== "local" || typeof pkg !== "string" &&
+        Object.keys(pkg).some(key => key !== "source" && !kinds.includes(key)))) continue;
+    if (!current && (packages.length >= 128 || groups.some(group => group.source === part))) continue;
+    try {
+      const meta = join(root, part, "package.json");
+      if (!snapshot.copy(join(profile, part)) || !lstatSync(meta, { throwIfNoEntry: false })?.isFile()) continue;
+      const files = [...snapshot.files].filter(([path]) => path === part || path.startsWith(part + sep));
+      const id = digest(["package", local, index, files.sort(([a], [b]) => a.localeCompare(b))]);
+      const group = current?.group ?? { source: part, version: JSON.parse(readFileSync(meta, "utf8")).version,
+        kind: "local", status: "ready", resources: [], filtered: false };
+      group.registration = { id, registered: !!current };
+      registrations.set(id, { pkg, index, group });
+      if (!current) {
+        groups.push(group);
+        installed.set(local, { group, index });
+        settings.packages.push(pkg);
+      }
+    } catch { partial = true; }
+  }
   const resolved = await manager.resolve(async () => "skip");
   for (const kind of kinds) {
     for (const row of resolved[kind]) {
@@ -206,7 +263,7 @@ async function inventory(config, profile, root, PackageManager, snapshot) {
       if (!valid(path) || !builtin && !snapshot.files.has(part)) { partial = true; continue; }
       if (targets.size >= 1024) denied();
       const id = digest([group.kind, group.source, group.version, kind, part, snapshot.files.get(part)]);
-      const editable = group.status === "ready" && !/^[!+-]|[?*]/u.test(path) && (!pkg || !path.startsWith(".."));
+      const editable = group.registration?.registered !== false && group.status === "ready" && !/^[!+-]|[?*]/u.test(path) && (!pkg || !path.startsWith(".."));
       const item = { id, kind, path, enabled: row.enabled, editable };
       group.resources.push(item);
       targets.set(id, { ...item, index: pkg?.index ?? -1 });
@@ -214,7 +271,7 @@ async function inventory(config, profile, root, PackageManager, snapshot) {
   }
   const view = { groups, partial };
   if (Buffer.byteLength(JSON.stringify(view)) > 242 * 1024) denied();
-  return { view, targets };
+  return { view, targets, registrations };
 }
 
 export async function packageSettings(input, config, source, PackageManager, editArray) {
@@ -228,9 +285,23 @@ export async function packageSettings(input, config, source, PackageManager, edi
     const before = await scan(config);
     const conflict = { view: { type: "conflict" } };
     if (input.action === "packagesRead") return { view: before.view };
+    if (input.action !== "packageSet" || input.confirmed !== true || typeof input.enabled !== "boolean") return conflict;
+    if (input.registration === true) {
+      const link = before.registrations.get(input.id);
+      if (!link || input.enabled === (link.index >= 0)) return conflict;
+      const output = registration(source, config, link, editArray);
+      const after = await scan(JSON.parse(output.replace(/^\uFEFF/u, "")));
+      const group = after.view.groups.find(item => item.source === link.group.source && item.kind === "local");
+      if (group?.registration?.registered !== input.enabled || group.resources.some(item => item.enabled) ||
+          before.targets.size !== after.targets.size || !snapshot.unchanged()) return conflict;
+      const affected = new Set(link.group.resources.map(item => item.id));
+      for (const [id, old] of before.targets) {
+        if (after.targets.get(id)?.enabled !== (affected.has(id) ? false : old.enabled)) return conflict;
+      }
+      return { view: after.view, output };
+    }
     const item = before.targets.get(input.id);
-    if (input.action !== "packageSet" || input.confirmed !== true || typeof input.enabled !== "boolean" ||
-        !item?.editable || input.enabled === item.enabled) return conflict;
+    if (!item?.editable || input.enabled === item.enabled) return conflict;
     const output = patch(source, config, item, input.enabled, editArray);
     const after = await scan(JSON.parse(output.replace(/^\uFEFF/u, "")));
     if (before.targets.size !== after.targets.size || !snapshot.unchanged()) return conflict;

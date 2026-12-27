@@ -38,12 +38,13 @@ export const packageView = z.strictObject({
   revision: scopeRevision, partial: z.boolean(),
   groups: z.array(z.strictObject({
     source: label, version: label.optional(), kind: z.enum(["npm", "git", "local", "builtin", "profile"]),
+    registration: z.strictObject({ id: scopeRevision, registered: z.boolean() }).optional(),
     status: z.enum(["ready", "blocked", "missing", "version", "unsupported"]), filtered: z.boolean(),
     resources: z.array(z.strictObject({
       id: scopeRevision, kind: z.enum(["extensions", "skills", "prompts", "themes"]),
       path: label, enabled: z.boolean(), editable: z.boolean(),
     })).max(1024),
-  })).max(130),
+  })).max(194),
 });
 // Numbers reference unchanged patterns in the confirmed revision. Only exact,
 // currently available model identities can be added to the shared profile.
@@ -60,7 +61,7 @@ export const scopeControl = z.discriminatedUnion("action", [
     .refine(row => (row.enabled === undefined) !== (row.exposure === undefined)),
   z.strictObject({ action: z.literal("mcpReconnect"), revision: scopeRevision, name: mcpName, confirmed: z.literal(true) }),
   z.strictObject({ action: z.literal("packageSet"), revision: scopeRevision, id: scopeRevision,
-    enabled: z.boolean(), confirmed: z.literal(true) }),
+    registration: z.literal(true).optional(), enabled: z.boolean(), confirmed: z.literal(true) }),
   z.strictObject({
     action: z.literal("scopeSet"), confirmed: z.literal(true), revision: scopeRevision,
     items: z.array(z.union([z.int().min(0).max(255), z.strictObject({

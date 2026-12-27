@@ -34,8 +34,8 @@ export function packageControls(state: Wire, actions: PanelActions) {
   kind.append(option(tr("全部资源", "All resources"), ""));
   for (const [key, name] of labels) kind.append(option(name, key));
   const reload = button(tr("刷新包清单", "Refresh packages"), () => void load());
-  const intro = tr("仅管理 Pi 个人设置。保存不重载当前会话，项目配置仍可覆盖。安装、卸载或更新请使用本机 Pi。",
-    "Personal Pi settings only. Saving leaves the current session running. Projects can override these defaults. Install, remove or update in local Pi.");
+  const intro = tr("管理个人设置，保存不会自动重载。可注册 Pi 个人目录中 packages/ 下的本地包，再逐项启用。下载和更新请使用本机 Pi。",
+    "Personal settings only. Register local packages from packages/ in the Pi profile, then enable individual resources. No automatic reload. Use Pi for downloads and updates.");
   body.append(el("p", "small muted", intro), reload, search, field(tr("类型", "Type"), kind), count, status, area);
   let groups: Wire[] = [], revision = "", loaded = false;
   const partial = el("p", "small muted");
@@ -55,10 +55,29 @@ export function packageControls(state: Wire, actions: PanelActions) {
       if (!resources.length && (!match || kind.value || group.kind === "profile")) continue;
       const heading = el("h4", "small break", name + (group.filtered ? tr(" · 有过滤规则", " · Filtered") : ""));
       area.append(heading);
+      const link = object(group.registration);
+      if (link.id) {
+        const label = link.registered ? tr("移除注册", "Unregister") : tr("注册本地包", "Register local package");
+        const control = button(label, () => {
+          const note = link.registered
+            ? tr("从个人设置移除这个包及其过滤规则，保留原目录和文件。当前会话已加载的代码不会立即停止。",
+              "Remove this package and its filters from personal settings. Files stay on disk. Already loaded code keeps running in this session.")
+            : tr("仅注册到个人配置，所有资源初始停用。启用扩展后，Pi 在启动或重载时可能运行代码，请先检查包的来源。",
+              "Register with all resources disabled. Enabled extensions may run code on startup or reload. Check the package source first.");
+          if (confirm([label, name, note].join("\n"))) void load({ id: link.id, enabled: link.registered, registration: true });
+        });
+        control.dataset.packageRegistration = source;
+        control.setAttribute("aria-label", label + " " + name);
+        area.append(control);
+      }
       const issue = issues.get(str(group.status));
       if (issue) area.append(el("p", "small muted", issue));
       else if (!resources.length) area.append(el("p", "small muted", tr("未发现可管理的资源。", "No manageable resources found.")));
       for (const row of resources) {
+        if (link.registered === false) {
+          area.append(el("p", "small muted break", labels.get(str(row.kind)) + " · " + str(row.path)));
+          continue;
+        }
         total++;
         if (row.enabled) enabled++;
         const path = str(row.path);
@@ -89,7 +108,7 @@ export function packageControls(state: Wire, actions: PanelActions) {
     notice(status, change ? tr("正在保存…", "Saving…") : tr("正在核对本机包…", "Checking installed packages…"));
     try {
       const data = await actions.request(change
-        ? { action: "packageSet", revision, id: change.id, enabled: !change.enabled, confirmed: true }
+        ? { action: "packageSet", revision, id: change.id, enabled: !change.enabled, registration: change.registration, confirmed: true }
         : { action: "packagesRead" });
       if (!panel.isConnected) return;
       groups = list(data.groups).map(object);
