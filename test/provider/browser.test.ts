@@ -9,6 +9,7 @@ import { seedOpenedSessions } from "../opened-session-fixture.ts";
 import { http } from "./http.ts";
 import { loopback } from "./loopback.ts";
 import { authorizationFixture } from "./mcp-auth-fixture.ts";
+import { staticTheme } from "./packages-fixture.ts";
 
 const chrome = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 const interactive = test.skipIf(!chrome || typeof Bun.WebView !== "function" || !Bun.which("pi") || process.platform === "win32");
@@ -641,6 +642,94 @@ interactive("Pi /mcp at 320px keeps connection and profile separate, confirms re
     expect((await Bun.file(path).json()).mcpServers[name]).toEqual({ ...local, exposure: "hidden", enabled: false });
     expect(f.requests).toHaveLength(0);
     await ui.fits();
+  } finally { override.mockRestore(); await app.stop(); await f.close(); }
+}, 35_000);
+
+for (const width of [320, 1440]) interactive("Pi browser palette previews, rechecks and resets from /theme at " + width + "px", async () => {
+  const f = await loopback();
+  const app = await http(f).catch(async error => { await f.close(); throw error; });
+  const asset = assets.webAsset;
+  const override = spyOn(assets, "webAsset");
+  try {
+    const script = join(f.root, "app.js");
+    await Bun.write(script, (await (bundle ??= build())).outputs[0]!);
+    override.mockImplementation(path => path === "/app.js" ? Bun.file(script) : asset(path));
+    const id = String(record((await app.api("sessions", { cwd: f.cwd, name: "Pi palettes" })).session).id);
+    const settings = Bun.file(join(f.profile, "settings.json"));
+    const original = await settings.text();
+    const path = join(f.profile, "themes/sky.json");
+    await Bun.write(path, staticTheme());
+    await Bun.write(join(f.profile, "themes/unsafe.json"), staticTheme("url(https://invalid.test)"));
+    await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome!, url: false }, width, height: 760 });
+    await seedOpenedSessions(browser, app.url, [id]);
+    await browser.cdp("Emulation.setDeviceMetricsOverride", { width, height: 760, mobile: width < 760, deviceScaleFactor: 1 });
+    await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await browser.cdp("Page.enable");
+    await browser.cdp("Page.addScriptToEvaluateOnNewDocument", { source:
+      "localStorage.setItem('another-pi-web-theme','light');localStorage.setItem('another-pi-web-language'," +
+      quote(width === 320 ? "zh-CN" : "en") + ");" });
+    await browser.navigate(app.url.href);
+    const ui = controls(browser);
+    if (width < 760) await ui.click("#open-navigation");
+    await ui.click('.session-link[data-session="' + id + '"]');
+    await ui.click("#prompt");
+    await browser.type("/theme");
+    await ui.click("#send-command");
+    await ui.click("#pi-palette-browse");
+    const panel = '#provider-panel [data-panel="packages"][open]';
+    const preview = panel + ' button[data-package-palette="themes/sky.json"]';
+    const apply = panel + " [data-apply-palette]";
+    const key = "localStorage.getItem('another-pi-web-pi-palette')";
+    const active = "document.documentElement.dataset.palette==='pi'";
+    await ui.visible(preview);
+    expect(await browser.evaluate(ui.select(panel + ' [name="package-kind"]') + ".value")).toBe("themes");
+    await ui.click(panel + ' button[data-package-palette="themes/unsafe.json"]');
+    await ui.wait(ui.select(panel) + ".innerText.includes(" + quote(width === 320 ? "无法转换" : "Cannot convert") + ")");
+    expect(await browser.evaluate(key)).toBeNull();
+    await ui.click(preview);
+    await ui.visible(apply);
+    expect(await browser.evaluate(active)).toBe(false);
+    expect(await ui.text(panel)).not.toMatch(/PRIVATE|NEVER_FETCH|url\(/u);
+    const samples = await browser.evaluate<string[]>("Array.from(document.querySelectorAll('.pi-palette-preview code'), node => node.textContent)");
+    expect(samples).toHaveLength(2);
+    expect(samples[0]).not.toBe(samples[1]);
+    await ui.fits();
+    if (width === 320) {
+      await Bun.write(path, staticTheme("#f80"));
+      await ui.click(apply);
+      await ui.wait(ui.select(panel) + ".innerText.includes('无法核对主题')");
+      expect(await browser.evaluate(active)).toBe(false);
+      await ui.click(panel + " button", "刷新包清单");
+      await ui.click(preview);
+    }
+    await ui.click(apply);
+    await ui.wait(active);
+    expect(await browser.evaluate("JSON.parse(" + key + ")")).toEqual({
+      accent: width === 320 ? "#ff8800" : "#00aaff", wash: "#00afff", base: "#334455",
+    });
+    await ui.fits();
+    await ui.click("#details-dialog [data-close]");
+    await ui.click("#preferences-button");
+    await ui.click("#theme");
+    await browser.press("End");
+    await browser.press("Enter");
+    await ui.wait("document.documentElement.dataset.theme==='dark' && " + active);
+    await ui.visible("#pi-palette-reset");
+    expect(await browser.evaluate("document.documentElement.scrollWidth-innerWidth")).toBe(0);
+    if (width === 320) {
+      await browser.navigate(app.url.href);
+      await ui.wait(active);
+      await ui.click("#preferences-button");
+      await ui.click("#pi-palette-reset");
+    } else {
+      await ui.click("#palette");
+      await browser.press("End");
+      await browser.press("Enter");
+    }
+    await ui.wait("!(" + active + ")");
+    expect(await browser.evaluate(key)).toBeNull();
+    expect(await settings.text()).toBe(original);
+    expect(f.requests).toHaveLength(0);
   } finally { override.mockRestore(); await app.stop(); await f.close(); }
 }, 35_000);
 

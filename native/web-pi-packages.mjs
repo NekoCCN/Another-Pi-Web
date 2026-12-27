@@ -3,9 +3,10 @@
 // No extension imports, project config, legacy npm commands, downloads or install hooks.
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, opendirSync,
-  readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+  readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { peerPalette } from "./web-pi-palette.mjs";
 
 const kinds = ["extensions", "skills", "prompts", "themes"];
 const builtins = ["mcp", "llama.cpp", "codemode", "tool-search"];
@@ -21,13 +22,15 @@ const patterns = values => Array.isArray(values) && values.length <= 512 && valu
 const safeManifestPath = value => !isAbsolute(value) && !value.startsWith("~") &&
   !value.split(/[\\/]/u).includes("..") && !/[{}]/u.test(value);
 
-function readMetadata(path, identity) {
+function readMetadata(path, identity, limit = 256n * 1024n) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const current = fstatSync(fd, { bigint: true });
-    if (current.size > 256n * 1024n || stamp(current) !== identity ||
+    if (!current.isFile() || current.nlink !== 1n || current.size > limit || stamp(current) !== identity ||
         process.platform === "linux" && realpathSync("/proc/self/fd/" + fd) !== path) denied();
-    return new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fd));
+    const data = Buffer.alloc(Number(current.size));
+    if (readSync(fd, data, 0, data.length, 0) !== data.length || stamp(fstatSync(fd, { bigint: true })) !== identity) denied();
+    return new TextDecoder("utf-8", { fatal: true }).decode(data);
   } finally { closeSync(fd); }
 }
 
@@ -266,7 +269,7 @@ async function inventory(config, profile, root, PackageManager, snapshot) {
       const editable = group.registration?.registered !== false && group.status === "ready" && !/^[!+-]|[?*]/u.test(path) && (!pkg || !path.startsWith(".."));
       const item = { id, kind, path, enabled: row.enabled, editable };
       group.resources.push(item);
-      targets.set(id, { ...item, index: pkg?.index ?? -1 });
+      targets.set(id, { ...item, index: pkg?.index ?? -1, part: builtin ? undefined : part });
     }
   }
   const view = { groups, partial };
@@ -284,6 +287,21 @@ export async function packageSettings(input, config, source, PackageManager, edi
     const scan = config => inventory(config, input.profile, root, PackageManager, snapshot);
     const before = await scan(config);
     const conflict = { view: { type: "conflict" } };
+    if (input.action === "packagesRead" && input.themeId !== undefined) {
+      // Only a registered, enabled file from this freshly resolved snapshot is eligible.
+      const item = before.targets.get(input.themeId);
+      if (!item?.editable || !item.enabled || item.kind !== "themes" || !item.part || !/\.json$/iu.test(item.part)) return conflict;
+      const path = join(input.profile, item.part);
+      const identity = snapshot.files.get(item.part);
+      let palette = null;
+      try {
+        if (!identity || !inside(input.profile, path) || realpathSync(path) !== path) return conflict;
+        const text = readMetadata(path, identity, 96n * 1024n);
+        palette = peerPalette(JSON.parse(text)) ?? null;
+      } catch { /* Return no parser error, configuration or raw theme content. */ }
+      if (!snapshot.unchanged()) return conflict;
+      return { view: { groups: [], partial: false, preview: { id: item.id, palette } } };
+    }
     if (input.action === "packagesRead") return { view: before.view };
     if (input.action !== "packageSet" || input.confirmed !== true || typeof input.enabled !== "boolean") return conflict;
     if (input.registration === true) {

@@ -13,6 +13,7 @@ const files = [
   ["native/web-pi-history.mjs", "native/web-pi-history.mjs"],
   ["native/web-pi-account.mjs", "native/web-pi-account.mjs"],
   ["native/web-pi-packages.mjs", "native/web-pi-packages.mjs"],
+  ["native/web-pi-palette.mjs", "native/web-pi-palette.mjs"],
   ["native/web-pi-mcp.mjs", "native/web-pi-mcp.mjs"],
   ["native/web-pi-mcp-auth.mjs", "native/web-pi-mcp-auth.mjs"],
   ["native/web-pi-trust.mjs", "native/web-pi-trust.mjs"],

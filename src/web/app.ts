@@ -51,6 +51,7 @@ import { applyStaticLocale, saveUiLocale, tr, uiLocale } from "./locale.ts";
 import { createWorkbenchState } from "./workbench-state.ts";
 import { noticeLifecycle } from "./notice-lifecycle.ts";
 import { motionTime, startMotionSpeed } from "./motion.ts";
+import { piPalette } from "./pi-palette.ts";
 
 applyStaticLocale();
 
@@ -490,11 +491,23 @@ function rememberAppearance(select: HTMLSelectElement, preference: "theme" | "pa
 function startTheme(): void {
   const theme = sel("theme");
   const palette = sel("palette");
+  const colors = piPalette();
   const root = document.documentElement;
   let fadeTimeout: number | undefined;
-  const apply = () => { root.dataset.theme = theme.value === "system" ? (system.matches ? "dark" : "light") : theme.value; };
+  const apply = () => {
+    root.dataset.theme = theme.value === "system" ? (system.matches ? "dark" : "light") : theme.value;
+    colors.render();
+  };
   rememberAppearance(theme, "theme", apply);
-  rememberAppearance(palette, "palette", () => { root.dataset.palette = palette.value; });
+  rememberAppearance(palette, "palette", colors.render);
+  btn("pi-palette-browse").addEventListener("click", () => {
+    const view = current;
+    if (!nativeProvider || !view || view.status !== "ready" || follow.active) return;
+    box("workspace-preferences").hidePopover();
+    providerTarget = "packageThemes";
+    openDetails("native", prompt);
+    if (providerTarget) showProvider(view, true);
+  });
   const effects = sel("effects");
   rememberAppearance(effects, "effects", () => { root.dataset.effects = effects.value; });
   startMotionSpeed(sel("motion-speed"));
@@ -1400,6 +1413,7 @@ function renderView(): void {
   syncAcpEntries(current);
   extensionPanel.sync();
   const following = follow.active;
+  btn("pi-palette-browse").hidden = following || !nativeProvider || current?.status !== "ready";
   box("cli-follow-view").hidden = !following;
   box("transcript").hidden = following;
   btn("cli-follow-stop").hidden = !following;

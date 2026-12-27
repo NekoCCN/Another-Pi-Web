@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { array, record, type WireObject } from "../../src/protocol.ts";
 import { http } from "./http.ts";
 import { loopback } from "./loopback.ts";
+import { staticTheme } from "./packages-fixture.ts";
 
 const local = test.skipIf(process.platform !== "linux" || !Bun.which("pi") || !Bun.which("node"));
 const inspect = { action: "packagesRead" };
@@ -91,6 +92,50 @@ local("Pi 1.8 packages use native discovery offline, preserve filters and only c
   });
 }, 35_000);
 
+local("Pi package palettes expose only verified colors from enabled, unchanged snapshot files", async () => {
+  await fixture(async (f, { api }, endpoint, file) => {
+    const original = JSON.stringify({ ...await Bun.file(file).json(), packages: [
+      "./bundle", { source: "./off", themes: [] },
+    ] });
+    await writeFile(file, original);
+    const path = join(f.profile, "themes/paper.json");
+    await Bun.write(path, staticTheme());
+    await Bun.write(join(f.profile, "bundle/themes/ink.json"), staticTheme("okhsl(295 50% 67%)"));
+    await Bun.write(join(f.profile, "off/themes/hidden.json"), staticTheme());
+    await Bun.write(join(f.profile, "packages/candidate/package.json"), "{}");
+    await Bun.write(join(f.profile, "packages/candidate/themes/candidate.json"), staticTheme());
+    await Bun.write(join(f.profile, "themes/bad.json"), staticTheme("url(https://invalid.test/)"));
+    await Bun.write(join(f.profile, "themes/cycle.json"), staticTheme("alias"));
+    await Bun.write(join(f.profile, "themes/large.json"), " ".repeat(96 * 1024) + staticTheme());
+    const page = await api(endpoint, inspect);
+    const preview = (path: string) => ({ ...inspect, themeId: resource(page, path).id });
+    const select = preview("themes/paper.json");
+    const data = await api(endpoint, select);
+    expect(data).toEqual({ groups: [], partial: false, revision: page.revision,
+      preview: { id: select.themeId, palette: { accent: "#00aaff", wash: "#00afff", base: "#334455" } } });
+    const ink = await api(endpoint, preview("themes/ink.json"));
+    expect(record(record(ink.preview).palette).accent).toMatch(/^#[0-9a-f]{6}$/u);
+    expect(JSON.stringify([page, data, ink])).not.toMatch(/PRIVATE|NEVER_FETCH|123abc|url\(/u);
+    for (const name of ["bad", "cycle", "large"]) {
+      expect(record((await api(endpoint, preview("themes/" + name + ".json"))).preview).palette).toBeNull();
+    }
+    for (const name of ["themes/hidden.json", "themes/candidate.json", "builtin:mcp"]) await api(endpoint, preview(name), 409);
+    for (const input of [{ ...select, path }, { ...select, profile: f.profile }, { ...inspect, themeId: path }]) await api(endpoint, input, 400);
+    await api(endpoint, { ...inspect, themeId: "a".repeat(64) }, 409);
+    await writeFile(path, staticTheme("#f0a"));
+    await api(endpoint, select, 409);
+    const changed = { ...inspect, themeId: resource(await api(endpoint, inspect), "themes/paper.json").id };
+    const outside = join(f.root, "outside.json");
+    await rename(path, outside);
+    for (const makeLink of [symlink, link]) {
+      await makeLink(outside, path);
+      await api(endpoint, changed, 409);
+      await unlink(path);
+    }
+    expect(await readFile(file, "utf8")).toBe(original);
+  });
+}, 35_000);
+
 local("Pi package discovery skips unsafe metadata and never loads third-party code, npm commands or project settings", async () => {
   await fixture(async (f, { api }, endpoint, file) => {
     const sentinel = join(f.root, "not-executed");
@@ -132,7 +177,7 @@ local("Pi package writes require foreground loopback, current opaque identifiers
       { ...change, path: "extensions/plugin.js" }, { ...change, directLocal: true }, { ...change, id: "../outside" }]) {
       await app.api(endpoint, input, 400);
     }
-    for (const input of [inspect, change]) {
+    for (const input of [inspect, change, { ...inspect, themeId: change.id }]) {
       const url = new URL("/api/" + endpoint, app.url);
       const headers = { "X-OmO-Token": String(app.bootstrap.token), Origin: app.url.origin, "Content-Type": "application/json" };
       for (const [key, value] of [["Via", "proxy"], ["Origin", ""], ["X-OmO-Token", "wrong"]]) {

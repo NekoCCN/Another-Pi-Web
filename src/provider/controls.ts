@@ -34,8 +34,12 @@ export const trustView = z.strictObject({
 export const scopeView = z.strictObject({
   revision: scopeRevision, patterns: z.array(label).max(256),
 });
+const paletteColor = z.string().regex(/^#[0-9a-f]{6}$/u);
 export const packageView = z.strictObject({
   revision: scopeRevision, partial: z.boolean(),
+  preview: z.strictObject({ id: scopeRevision, palette: z.strictObject({
+    accent: paletteColor, wash: paletteColor, base: paletteColor,
+  }).nullable() }).optional(),
   groups: z.array(z.strictObject({
     source: label, version: label.optional(), kind: z.enum(["npm", "git", "local", "builtin", "profile"]),
     registration: z.strictObject({ id: scopeRevision, registered: z.boolean() }).optional(),
@@ -51,7 +55,7 @@ export const packageView = z.strictObject({
 export const scopeControl = z.discriminatedUnion("action", [
   ...mcpAuthControl.options,
   z.strictObject({ action: z.literal("scopeRead") }),
-  z.strictObject({ action: z.literal("packagesRead") }),
+  z.strictObject({ action: z.literal("packagesRead"), themeId: scopeRevision.optional() }),
   z.strictObject({ action: z.literal("trustRead"), cwd }),
   z.strictObject({ action: z.literal("trustSet"), cwd, revision: scopeRevision, receipt: z.uuidv4(),
     trusted: z.boolean(), confirmed: z.literal(true) }),

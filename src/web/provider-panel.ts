@@ -106,6 +106,15 @@ export function bindProviderPanel(api: Api, providerControls: (state: Wire, acti
       const editing = new Map([...body.querySelectorAll<HTMLElement>("[data-panel][data-editing]")]
         .map(part => [part.dataset.panel, part]));
       body.replaceChildren(...sections.map(part => editing.get(part.dataset.panel) ?? part));
+      if (focusPanel === "packageThemes") {
+        focusPanel = "packages";
+        const filter = body.querySelector<HTMLSelectElement>('select[name="package-kind"]');
+        if (filter) {
+          body.querySelector<HTMLInputElement>('input[name="package-search"]')!.value = "";
+          filter.value = "themes";
+          filter.dispatchEvent(new Event("change"));
+        }
+      }
       for (const part of body.querySelectorAll<HTMLDetailsElement>("details")) {
         part.open = opened.has(part.dataset.panel) || Boolean(focusPanel && (focusPanel === part.dataset.panel || part.querySelector('[data-panel="' + CSS.escape(focusPanel) + '"]')))
           || (firstLoad && !focusPanel && part === body.querySelector("details"));

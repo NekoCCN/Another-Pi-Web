@@ -2,6 +2,8 @@ import { RequestError } from "./api.ts";
 import { button, el, field, list, notice, object, option, str, type Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 import { section, type PanelActions } from "./provider-panel.ts";
+import { palettePreview, piPalette, verifiedPalette } from "./pi-palette.ts";
+import type { PeerPalette } from "../../native/web-pi-palette.mjs";
 
 const labels = new Map([
   ["extensions", tr("扩展", "Extensions")], ["skills", tr("技能", "Skills")],
@@ -31,6 +33,7 @@ export function packageControls(state: Wire, actions: PanelActions) {
   search.placeholder = tr("按来源或路径搜索", "Search by source or path");
   search.setAttribute("aria-label", search.placeholder);
   const kind = el("select");
+  kind.name = "package-kind";
   kind.append(option(tr("全部资源", "All resources"), ""));
   for (const [key, name] of labels) kind.append(option(name, key));
   const reload = button(tr("刷新包清单", "Refresh packages"), () => void load());
@@ -40,6 +43,60 @@ export function packageControls(state: Wire, actions: PanelActions) {
   let groups: Wire[] = [], revision = "", loaded = false;
   const partial = el("p", "small muted");
   body.append(partial);
+
+  function themeAction(row: Wire, line: HTMLElement) {
+    const result = el("div", "stack stack--tight");
+    result.hidden = true;
+    const preview = button(tr("预览配色", "Preview colors"), () => {
+      if (result.hidden) void read();
+      else { result.hidden = true; result.replaceChildren(); preview.setAttribute("aria-expanded", "false"); }
+    }, "button--quiet small");
+    preview.dataset.packagePalette = str(row.path);
+    preview.setAttribute("aria-label", preview.textContent + " " + str(row.path));
+    preview.setAttribute("aria-expanded", "false");
+    line.append(preview);
+    area.append(result);
+    async function read(expected?: PeerPalette) {
+      if (body.disabled || !panel.open || !result.isConnected) return;
+      const message = el("p", "small muted break", tr("正在核对主题…", "Checking theme…"));
+      message.setAttribute("role", "status");
+      body.disabled = true;
+      preview.setAttribute("aria-expanded", "true");
+      result.hidden = false;
+      result.replaceChildren(message);
+      try {
+        const data = await actions.request({ action: "packagesRead", themeId: row.id });
+        if (!panel.open || !result.isConnected) return;
+        const item = object(data.preview);
+        const palette = verifiedPalette(item.palette);
+        if (data.revision !== revision || item.id !== row.id ||
+            expected && JSON.stringify(expected) !== JSON.stringify(palette)) throw new Error();
+        if (!palette) {
+          notice(message, tr("无法转换这个主题，请检查 Pi 主题格式与大小。", "Cannot convert this theme. Check its format and size."));
+        } else if (expected) {
+          notice(message, piPalette().apply(palette)
+            ? tr("已应用。可在「外观与语言」中恢复内置配色。", "Applied. Reset in Appearance and language.")
+            : tr("浏览器无法保存，配色仅在本页生效。", "Storage unavailable. Palette applied to this page only."));
+        } else {
+          notice(message, tr("明暗预览为 Web 近似配色。仅保存在此浏览器，不影响 Pi 终端设置。",
+            "Approximate Web colors for this browser only. Pi terminal settings stay unchanged."));
+          const apply = button(tr("应用到此浏览器", "Apply to this browser"), () => void read(palette), "button--primary small");
+          apply.dataset.applyPalette = "";
+          result.append(palettePreview(palette), apply);
+        }
+      } catch {
+        notice(message, tr("无法核对主题，请刷新包清单后重试。", "Cannot verify this theme. Refresh packages and try again."));
+      } finally {
+        body.disabled = false;
+        if (!panel.open) delete panel.dataset.editing;
+        else if (!loaded && panel.isConnected) void load();
+        else if (result.isConnected) {
+          result.scrollIntoView({ block: "nearest" });
+          (result.querySelector("button") ?? preview).focus({ preventScroll: true });
+        }
+      }
+    }
+  }
 
   function render() {
     area.replaceChildren();
@@ -94,10 +151,14 @@ export function packageControls(state: Wire, actions: PanelActions) {
         line.append(el("span", "break", labels.get(str(row.kind)) + " · " +
           (row.enabled ? tr("已启用", "Enabled") : tr("已停用", "Disabled"))), toggle);
         area.append(el("p", "small break", path), line);
+        if (row.kind === "themes" && row.enabled && row.editable) themeAction(row, line);
       }
     }
     count.textContent = tr("已启用 ", "Enabled ") + enabled + " / " + total;
-    if (!area.childElementCount) area.append(el("p", "small muted", tr("没有匹配项。", "No matching items.")));
+    if (!area.childElementCount) area.append(el("p", "small muted", kind.value === "themes" && !query
+      ? tr("没有可用主题。请在 Pi 个人目录的 themes/ 中放置静态 JSON 主题，或注册含主题的包后刷新。",
+        "No themes found. Add a static JSON theme under themes/ in your Pi profile or register a theme package, then refresh.")
+      : tr("没有匹配项。", "No matching items.")));
   }
 
   async function load(change?: Wire) {
@@ -138,7 +199,11 @@ export function packageControls(state: Wire, actions: PanelActions) {
   }
   panel.addEventListener("toggle", () => {
     if (panel.open && !loaded) void load();
-    if (!panel.open && !body.disabled) { loaded = false; delete panel.dataset.editing; }
+    if (!panel.open) {
+      loaded = false;
+      area.replaceChildren();
+      if (!body.disabled) delete panel.dataset.editing;
+    }
   });
   search.addEventListener("input", render);
   kind.addEventListener("change", render);
