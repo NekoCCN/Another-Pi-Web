@@ -8,7 +8,7 @@ import type { HistoryDeleteStatus, ScopedSummary } from "./cli-history.ts";
 import { HistoryRecovery, historyRecoverySupported, restoreInput } from "./cli-history-recovery.ts";
 import { COMPOSER_FILE_BYTES } from "./composer-attachments.ts";
 import { accountControl } from "./provider/account.ts";
-import { providerControl, providerSettings } from "./provider/controls.ts";
+import { providerControl, providerSettings, scopeControl } from "./provider/controls.ts";
 import { Engine } from "./engine.ts";
 import type { EngineStatus } from "./engine.ts";
 import { modelTarget } from "./model-options.ts";
@@ -977,7 +977,13 @@ export async function startApp(settings: AppSettings) {
           if (request.method !== "POST" || route[2] === "provider") throw new WebError(405, "method_refused", "此 HTTP 方法不可用。");
           const input = await payload(request, MAX_JSON_BYTES);
           if (route[2] === "provider-settings") return project(await sessions.provider(id, "provider_configure", providerSettings.parse(input)));
-          const action = providerControl.parse(input);
+          const action = providerControl.or(scopeControl).parse(input);
+          if (action.action === "scopeRead" || action.action === "scopeSet") {
+            if (!localRequest || settings.webEnv?.ANOTHER_PI_WEB_SERVICE_STDIN === "1") {
+              throw new WebError(403, "scope_local_only", "请从前台启动的本机直连工作台管理 Pi 模型范围。");
+            }
+            return json(await sessions.provider(id, "provider_scope", { ...action, directLocal: true }));
+          }
           if ((action.action === "bash" || action.action === "abortBash") && !localRequest) {
             throw new WebError(403, "shell_local_only", "仅支持本机直连的同源命令请求。");
           }
@@ -999,7 +1005,10 @@ export async function startApp(settings: AppSettings) {
           if (action.action === "navigate" && searchParams.size > 0) {
             throw new WebError(400, "invalid_request", "请求参数不正确。");
           }
-          return json(await sessions.action(id, action, sendFile?.store));
+          const receipt = await sessions.action(id, action, sendFile?.store);
+          // A removed Pi queue can exceed the default response budget. It cannot be fetched again.
+          if (action.action === "abort" && Array.isArray(receipt.result.returned)) return Response.json(receipt, { headers });
+          return json(receipt);
         }
         if (request.method === "POST" && route[2] === "branches") {
           const result = await sessions.branchWeb(id, branchSelection.parse(await payload(request)));

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { accountProviders, challenge, supportsLogin } from "../../native/web-pi-account.mjs";
 import { WebError, type WireObject } from "../protocol.ts";
+import { scopeView, type ScopeControl, type ScopeView } from "./controls.ts";
 
 const provider = z.string().max(32).refine(id => Object.hasOwn(accountProviders, id));
 const flowId = z.uuidv4();
@@ -45,7 +46,7 @@ const response = z.discriminatedUnion("type", [
 type Child = ChildProcessByStdio<Writable, Readable, null>;
 type Launch = () => { child: Child; binary: string } | undefined;
 type Job = {
-  finish: (result: "success" | "failed" | "expired" | "canceled" | "unsupported" | "conflict") => void;
+  finish: (result: "success" | "failed" | "expired" | "canceled" | "unsupported" | "conflict", scope?: ScopeView) => void;
   poll: () => void;
   login?: Login;
   done: Promise<void>;
@@ -146,9 +147,22 @@ export class PiAccount {
     return this.#run(input, launched, signal, timeout);
   }
 
-  #run(input: Operation, { child, binary }: NonNullable<ReturnType<Launch>>, signal: AbortSignal | undefined,
-    timeout: number): Promise<AccountView> {
-    const answer = Promise.withResolvers<AccountView>();
+  // Scope changes share the verified, project-free SDK process with account
+  // management. The session and browser cannot supply a binary or profile path.
+  async scope(input: ScopeControl, timeout: number): Promise<ScopeView> {
+    if (this.#task) throw new WebError(409, "scope_busy", "请等待本机 Pi 配置操作结束。");
+    let launched;
+    try { if (!this.#stopped) launched = this.launch(); } catch { /* Do not expose installation paths. */ }
+    if (!launched) throw new WebError(503, "scope_unsupported", "请使用官方 npm 版 Pi 1.8.0 管理模型范围。");
+    return this.#run(input, launched, undefined, timeout);
+  }
+
+  #run(input: Operation, launched: NonNullable<ReturnType<Launch>>, signal: AbortSignal | undefined, timeout: number): Promise<AccountView>;
+  #run(input: ScopeControl, launched: NonNullable<ReturnType<Launch>>, signal: undefined, timeout: number): Promise<ScopeView>;
+  #run(input: Operation | ScopeControl, { child, binary }: NonNullable<ReturnType<Launch>>, signal: AbortSignal | undefined,
+    timeout: number): Promise<AccountView | ScopeView> {
+    const scope = input.action === "scopeRead" || input.action === "scopeSet";
+    const answer = Promise.withResolvers<AccountView | ScopeView>();
     const done = Promise.withResolvers<void>();
     this.#children.add(done.promise);
     let timer: ReturnType<typeof setTimeout>;
@@ -172,7 +186,7 @@ export class PiAccount {
         }
         if (job.login.verificationUrl) delivered = true;
       },
-      finish: result => {
+      finish: (result, saved) => {
         if (this.#task !== job) return;
         this.#task = undefined;
         clearTimeout(timer);
@@ -185,13 +199,18 @@ export class PiAccount {
           const status = result === "conflict" || result === "unsupported" ? "failed" : result;
           this.#last = job.login = { provider, flowId, expiresAt, status };
         }
-        if (result === "success") answer.resolve(this.#view(job.login));
+        if (scope) {
+          if (saved) answer.resolve(saved);
+          else answer.reject(result === "conflict"
+            ? new WebError(409, "scope_conflict", "Pi 设置已改变，请重新读取后再保存。")
+            : new WebError(503, "scope_unavailable", "无法确认 Pi 的模型范围，请检查本机安装、配置与权限。"));
+        } else if (result === "success") answer.resolve(this.#view(job.login));
         else if (input.action === "read") answer.resolve(closed(result === "unsupported" ? "unsupported" : "unavailable"));
         else answer.reject(result === "conflict" ? conflict() : failure());
       },
     };
     this.#task = job;
-    if (input.action !== "read") this.#last = undefined;
+    if (!scope && input.action !== "read") this.#last = undefined;
     signal?.addEventListener("abort", abort, { once: true });
     arm(Math.min(15_000, timeout));
     const failed = () => job.finish("failed");
@@ -240,12 +259,19 @@ export class PiAccount {
     child.stdout.on("data", (part: string) => {
       if (this.#task !== job) return;
       buffer += part;
-      if (buffer.length > 16_384) return failed();
+      if (buffer.length > (scope ? 256 * 1024 : 16_384)) return failed();
       let end;
       while (this.#task === job && (end = buffer.indexOf("\n")) !== -1) {
         const line = buffer.slice(0, end);
         buffer = buffer.slice(end + 1);
-        try { accept(response.parse(JSON.parse(line))); }
+        try {
+          const row = JSON.parse(line);
+          if (scope) {
+            if (row.type === "conflict") return job.finish("conflict");
+            return job.finish("success", scopeView.parse(row));
+          }
+          accept(response.parse(row));
+        }
         catch { return failed(); }
       }
     });

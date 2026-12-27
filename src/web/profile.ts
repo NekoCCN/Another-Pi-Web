@@ -1,6 +1,7 @@
 import { sessionPath, type Api } from "./api.ts";
 import { button, el, errorText, field, fold, list, object, str, type Wire } from "./dom.ts";
 import { tr, uiLocale } from "./locale.ts";
+import { scopePanel } from "./provider-scope.ts";
 
 type Model = { provider: string; id: string };
 type Choose = (model: Model) => Promise<boolean>;
@@ -47,6 +48,7 @@ function rotation(models: Wire[], initial: Wire, choose: Choose, signal: AbortSi
       "Cycles in pin order, or through all available models when none are pinned. Saved in this browser only. Pi CLI cycling is unchanged.")), issue);
   let pins = readPins();
   let active = keyOf({ provider: str(initial.provider), id: str(initial.id) });
+  let modelUpdates = 0;
   let pending = false;
   const controls = new Map<string, { pin: HTMLInputElement; item: HTMLButtonElement; order: HTMLSpanElement }>();
   const sequence = () => pins.size ? [...pins].filter(key => available.has(key)) : [...available.keys()];
@@ -88,12 +90,15 @@ function rotation(models: Wire[], initial: Wire, choose: Choose, signal: AbortSi
   }
   async function select(model: Model) {
     if (pending || signal.aborted) return;
+    const before = modelUpdates;
     pending = true;
     issue.hidden = true;
     sync();
     try {
-      if (await choose(model)) active = keyOf(model);
-      else {
+      if (await choose(model)) {
+        // Another window may already have switched again before our request returned.
+        if (before === modelUpdates) active = keyOf(model);
+      } else {
         issue.textContent = tr("未切换模型，请在会话空闲后重试。", "Model unchanged. Retry when the session is idle.");
         issue.hidden = false;
       }
@@ -141,13 +146,16 @@ function rotation(models: Wire[], initial: Wire, choose: Choose, signal: AbortSi
     if (!event.key || event.key === rotationKey) { pins = readPins(); sync(); }
   }, { signal });
   function syncModel(model: Model) {
+    modelUpdates++;
     const key = keyOf(model);
     if (key === active || signal.aborted) return;
     active = key;
     sync();
   }
   sync();
-  return { panel, row, sync, syncModel, clearRows: () => controls.clear() };
+  return { panel, row, sync, syncModel, clearRows: () => controls.clear(),
+    getPins: () => [...readPins()].map(key => available.get(key)),
+    pin: (models: Model[]) => save(new Set(models.map(keyOf))) };
 }
 
 const sources: Record<string, string> = {
@@ -156,7 +164,7 @@ const sources: Record<string, string> = {
   models_json_key: "models.json", models_json_command: tr("配置命令", "Configured command"),
 };
 
-function providers(config: Wire, options: Wire, choose: Choose, signal: AbortSignal, query: string) {
+function providers(config: Wire, options: Wire, choose: Choose, signal: AbortSignal, query: string, request: (input: Wire) => Promise<Wire>) {
   const rows = list(config.providers).map(object).sort((a, b) =>
     Number(Boolean(b.active)) - Number(Boolean(a.active)) ||
     Number(Boolean(b.configured)) - Number(Boolean(a.configured)) || str(a.name).localeCompare(str(b.name), uiLocale));
@@ -221,7 +229,7 @@ function providers(config: Wire, options: Wire, choose: Choose, signal: AbortSig
   };
   search.addEventListener("input", render);
   render();
-  return { content: [header, cycle.panel, group], syncModel: cycle.syncModel };
+  return { content: [header, scopePanel(config, cycle, signal, request), cycle.panel, group], syncModel: cycle.syncModel };
 }
 
 export function createProfile(api: Api) {
@@ -231,6 +239,13 @@ export function createProfile(api: Api) {
   let target: HTMLElement | undefined;
   let currentModel: Model | undefined;
   let updateModel: ((model: Model) => void) | undefined;
+  let revealScope = false;
+  function reveal(panel?: HTMLDetailsElement | null) {
+    if (!panel) return;
+    panel.open = true;
+    panel.querySelector("summary")?.focus();
+    panel.scrollIntoView({ block: "nearest" });
+  }
   function syncModel(id: string, selected: Wire) {
     if (owner !== id) return;
     const provider = str(selected.provider);
@@ -244,13 +259,22 @@ export function createProfile(api: Api) {
     mounted = undefined;
     reading = undefined;
     currentModel = updateModel = undefined;
+    revealScope = false;
     target?.replaceChildren();
     owner = target = undefined;
   }
-  function show(host: HTMLElement, id: string, options: Wire, choose: Choose, reload: boolean) {
-    if (owner === id && (reading || !reload || host.contains(document.activeElement))) return;
+  function show(host: HTMLElement, id: string, options: Wire, choose: Choose, reload: boolean, openScope = false) {
+    const selector = 'details[data-panel="scoped-models"]';
+    const existing = host.querySelector<HTMLDetailsElement>(selector);
+    if (owner === id && (reading || !reload || existing?.hasAttribute("data-editing") || host.contains(document.activeElement))) {
+      if (openScope && reading) revealScope = true;
+      else if (openScope) reveal(existing);
+      return;
+    }
+    const expanded = owner === id && existing?.open;
     const query = owner === id ? host.querySelector<HTMLInputElement>('input[type="search"]')?.value ?? "" : "";
     reset();
+    revealScope = openScope;
     const controller = mounted = reading = new AbortController();
     target = host;
     owner = id;
@@ -258,10 +282,14 @@ export function createProfile(api: Api) {
     void api.request(sessionPath(id) + "/provider", undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]))
       .then(config => {
         if (controller !== reading) return;
-        const page = providers(config, options, choose, controller.signal, query);
+        const page = providers(config, options, choose, controller.signal, query,
+          input => api.request(sessionPath(id) + "/provider-actions", input, AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)])));
         updateModel = page.syncModel;
         if (currentModel) updateModel?.(currentModel);
         host.replaceChildren(...page.content);
+        const scope = host.querySelector<HTMLDetailsElement>(selector);
+        if (revealScope) reveal(scope);
+        else if (scope && expanded) scope.open = true;
       })
       .catch(error => { if (controller === reading) host.replaceChildren(el("p", "notice error", errorText(error))); })
       .finally(() => { if (controller === reading) reading = undefined; });

@@ -195,7 +195,7 @@ native("Queue preview reflects both directions, rejects stale turns, and abort s
       { requestedMode: "steer", state: "queued", text: "Text steer" },
       { requestedMode: "followUp", state: "queued", text: "Text follow_up" },
     ]);
-    await s.request("abort");
+    expect(await s.request("abort")).toEqual({ returned: ["Text steer", "Text follow_up"] });
     expect((await settled).aborted).toBe(true);
     expect((await s.request("get_pending_inputs")).inputs).toEqual([]);
     expect(await s.request("get_state")).toMatchObject({ pendingMessageCount: 0, isStreaming: false });
@@ -254,10 +254,16 @@ native("Web file, link and GenUI tools use the live Pi binding, while child rout
   expect(record(record(genui?.result).details).genui).toMatchObject({ title: "Counts" });
   const child = await f.open({ sessionPath: join(f.root, "children", "task.jsonl"), isChild: true });
   expect(array((await f.provider.request("list_sessions")).sessions).map(row => record(row).sessionId)).toEqual([s.sessionId]);
+  expect(activeTools(await child.request("provider_options"))).toEqual([]);
+  const permissions = await s.request("get_child_permissions");
+  expect(await child.request("inherit_permissions", { permissions })).toEqual(permissions);
   const tools = activeTools(await child.request("provider_options"));
+  expect(tools).toContain("read");
   expect(tools).not.toContain("send_file");
   expect(tools).not.toContain("send_link");
   expect(tools).not.toContain("render_genui");
+  await child.request("provider_action", { action: "reload" });
+  expect(activeTools(await child.request("provider_options"))).toEqual([]);
   await child.request("close_session");
   expect((await s.request("get_last_assistant_text")).text).toBe("你好，Pi!");
 }, 20_000);

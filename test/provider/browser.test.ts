@@ -191,6 +191,9 @@ for (const [width, height, enabled, language, theme] of [
         await ui.click('#provider-panel [data-panel="queue"] form button');
         await settings("saved delivery modes", value => value.steeringMode === "all" && value.followUpMode === "all");
         await ui.expand("tools");
+        await ui.expand("mcp");
+        expect(await ui.text('[data-panel="mcp"]')).toContain(language === "zh" ? "Pi 暂未报告" : "Pi has not reported");
+        await ui.fits();
         await ui.click('#provider-panel [data-panel="tools"] input[type="checkbox"]:not([name])');
         await ui.click('#provider-panel input[name="activeTools"][value="ls"]');
         await ui.click('#provider-panel [data-panel="tools"] form button');
@@ -233,7 +236,10 @@ for (const [width, height, enabled, language, theme] of [
         expect(exported.includes("你好，Pi!")).toBe(true);
         await ui.fits();
         await ui.click("#runtime-open-overview");
+        // The refreshed model details push the tree down. Wait for them before targeting its summary.
+        await ui.wait(ui.select("#runtime-metrics") + "?.innerText.includes('loopback · simple')");
         await ui.click("#runtime-tree summary");
+        await ui.visible("#runtime-tree details[open]");
         const tree = await api(path + "/tree");
         const user = array(tree.nodes).map(record).find(node => node.role === "user");
         expect(typeof user?.id).toBe("string");
@@ -294,3 +300,127 @@ for (const [width, height, enabled, language, theme] of [
     } finally { override.mockRestore(); await app.stop(); await f.close(); }
   }, 60_000);
 }
+
+interactive("Pi /queue opens the live preview and Stop returns unsent texts without overwriting the draft", async () => {
+  const f = await loopback();
+  const app = await http(f).catch(async error => { await f.close(); throw error; });
+  const paused = Promise.withResolvers<string>();
+  const asset = assets.webAsset;
+  const override = spyOn(assets, "webAsset");
+  try {
+    const file = join(f.root, "app.js");
+    await Bun.write(file, (await (bundle ??= build())).outputs[0]!);
+    override.mockImplementation(path => path === "/app.js" ? Bun.file(file) : asset(path));
+    const start = async (name: string) => String(record((await app.api("sessions", { cwd: f.cwd, name })).session).id);
+    const first = await start("Queue test");
+    const other = await start("Unrelated");
+    const path = "sessions/" + first + "/actions";
+    f.replies.push(paused.promise);
+    const request = f.next("request");
+    await app.api(path, { action: "prompt", message: "Wait here" });
+    await request;
+    for (const mode of ["steer", "follow_up"]) await app.api(path, { action: "prompt", mode, message: "unsent " + mode });
+    await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome!, url: false }, width: 375, height: 790 });
+    await seedOpenedSessions(browser, app.url, [first, other]);
+    await browser.cdp("Emulation.setDeviceMetricsOverride", { width: 375, height: 790, mobile: true, deviceScaleFactor: 1 });
+    await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await browser.navigate(app.url.href);
+    const ui = controls(browser);
+    const select = async (id: string) => {
+      await ui.click("#open-navigation");
+      await ui.click('.session-link[data-session="' + id + '"]');
+      await ui.visible("#prompt");
+    };
+    await select(first);
+    await ui.visible("#stop:not(:disabled)");
+    await ui.click("#prompt");
+    await browser.type("/queue");
+    await ui.wait("document.querySelector('#prompt').value==='/queue'");
+    await ui.click("#send-command");
+    await ui.visible("#details-dialog[open]");
+    await ui.wait("document.querySelector('details[data-overview-disclosure=queue][open]')?.innerText.includes('unsent follow_up')").catch(async error => {
+      const state = await browser.evaluate("document.querySelector('#runtime-metrics').innerText.slice(-500)");
+      throw new Error(JSON.stringify({ state, queue: await app.api("sessions/" + first + "/queue") }), { cause: error });
+    });
+    await ui.click("#details-dialog [data-close]");
+    await ui.click("#prompt");
+    await browser.type("keep draft");
+    await ui.click("#stop");
+    await ui.visible("#returned-inputs");
+    expect(await browser.evaluate("document.querySelector('#prompt').value")).toBe("keep draft");
+    await select(other);
+    expect(await browser.evaluate("document.querySelector('#returned-inputs').hidden")).toBe(true);
+    await select(first);
+    await ui.click("#returned-inputs");
+    expect(await browser.evaluate("Array.from(document.querySelectorAll('#returned-list textarea'), t => t.value)"))
+      .toEqual(["unsent steer", "unsent follow_up"]);
+    expect(await browser.evaluate("document.querySelector('#returned-dialog').scrollWidth <= document.querySelector('#returned-dialog').clientWidth")).toBe(true);
+    await ui.click("#returned-list button");
+    await ui.click("#returned-list button");
+    await ui.wait("document.querySelector('#returned-inputs').hidden");
+    expect(await browser.evaluate("document.querySelector('#prompt').value")).toBe("keep draft\n\nunsent steer\n\nunsent follow_up");
+    expect(f.requests).toHaveLength(1);
+  } finally {
+    paused.resolve("Done");
+    override.mockRestore();
+    await app.stop();
+    await f.close();
+  }
+}, 35_000);
+
+interactive("Pi /scoped-models at 320px imports the real session order and saves only after confirmation", async () => {
+  const f = await loopback(undefined, { thirdModel: true });
+  const app = await http(f).catch(async error => { await f.close(); throw error; });
+  const asset = assets.webAsset;
+  const override = spyOn(assets, "webAsset");
+  try {
+    const script = join(f.root, "app.js");
+    await Bun.write(script, (await (bundle ??= build())).outputs[0]!);
+    override.mockImplementation(path => path === "/app.js" ? Bun.file(script) : asset(path));
+    const file = join(f.profile, "settings.json");
+    const initial = ["loopback/rea*:high", "loopback/simple"];
+    await Bun.write(file, JSON.stringify({ ...await Bun.file(file).json(), enabledModels: initial }));
+    const id = String(record((await app.api("sessions", { cwd: f.cwd, name: "Pi scope" })).session).id);
+    await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome!, url: false }, width: 320, height: 740 });
+    await seedOpenedSessions(browser, app.url, [id]);
+    await browser.cdp("Emulation.setDeviceMetricsOverride", { width: 320, height: 740, mobile: true, deviceScaleFactor: 1 });
+    await browser.cdp("Page.enable");
+    await browser.cdp("Page.addScriptToEvaluateOnNewDocument", { source:
+      "localStorage.setItem('another-pi-web-theme','dark');localStorage.setItem('another-pi-web-language','zh')" });
+    const confirmations: string[] = [];
+    browser.addEventListener("Page.javascriptDialogOpening", event => {
+      const { data } = event as unknown as MessageEvent<{ type: string; message: string }>;
+      confirmations.push(data.message);
+      void browser.cdp("Page.handleJavaScriptDialog", { accept: data.type === "confirm" && confirmations.length !== 2 });
+    });
+    await browser.navigate(app.url.href);
+    const ui = controls(browser);
+    await ui.click("#open-navigation");
+    await ui.click('.session-link[data-session="' + id + '"]');
+    await ui.click("#prompt");
+    await browser.type("/scoped-models");
+    await ui.click("#send-command");
+    const scope = '#runtime-profile details[data-panel="scoped-models"][open]';
+    await ui.visible(scope + " fieldset:not(:disabled)");
+    expect(await ui.text(scope + " ol")).toContain("loopback/reasoner · high");
+    expect(await ui.text(scope + " fieldset")).toContain("loopback/rea*:high");
+    await ui.fits();
+    await ui.click(scope + " [data-scope=pin]");
+    await ui.wait(ui.select('[data-pin-model="loopback/simple"]') + "?.checked");
+    await ui.click('[data-pin-model="loopback/reasoner"]');
+    await ui.click('[data-pin-model="loopback/third"]');
+    await ui.click(scope + " [data-scope=append]");
+    await ui.click(scope + ' [aria-label="上移 loopback/third"]');
+    await ui.click(scope + ' [aria-label="移除 loopback/simple"]');
+    await ui.click(scope + " [data-scope=save]");
+    await eventually("confirmation canceled", async () => confirmations.length === 2 ? true : undefined);
+    expect((await Bun.file(file).json()).enabledModels).toEqual(initial);
+    await ui.click(scope + " [data-scope=save]");
+    await ui.wait(ui.select(scope + " [role=status]") + "?.textContent.includes('已保存')");
+    expect((await Bun.file(file).json()).enabledModels).toEqual([initial[0], "loopback/third"]);
+    expect(await ui.text(scope + " ol")).toContain("loopback/simple");
+    expect(confirmations[2]).toContain("loopback/third");
+    await ui.fits();
+    expect(f.requests).toHaveLength(0);
+  } finally { override.mockRestore(); await app.stop(); await f.close(); }
+}, 35_000);

@@ -1498,7 +1498,7 @@ export class Sessions {
     return { session: this.#view(row), ...(branch.editorText !== undefined ? { editorText: branch.editorText } : {}) };
   }
 
-  async provider(id: SessionKey, method: "provider_options" | "provider_configure" | "provider_action", fields: WireObject = {}) {
+  async provider(id: SessionKey, method: "provider_options" | "provider_configure" | "provider_action" | "provider_scope", fields: WireObject = {}) {
     const row = this.#row(id);
     const live = this.#binding(id);
     const check = () => {
@@ -1506,10 +1506,10 @@ export class Sessions {
     };
     await this.#requireRowWorkspace(row);
     check();
-    const write = method !== "provider_options";
+    const write = method !== "provider_options" && !(method === "provider_scope" && fields.action === "scopeRead");
     if (write && (this.#extensionCommands.has(id) || this.#modelWrites.has(id) ||
         (live.runtime && this.#treeWrites.get(live.runtime)?.pending))) throw extensionBusy();
-    if (write && (method === "provider_configure" || ["bash", "bookmark", "cycleModel", "cycleThinking", "reload"].includes(String(fields.action)))) {
+    if (write && (method === "provider_configure" || method === "provider_scope" || ["bash", "bookmark", "cycleModel", "cycleThinking", "reload"].includes(String(fields.action)))) {
       if (live.running || row.archived || this.#actionWrites.has(live)) throw extensionBusy();
     }
     const pending = this.engine.requestExisting(method, { ...fields, sessionId: live.route }, 60_000);
@@ -1870,7 +1870,17 @@ export class Sessions {
         await this.#persist(id, previous => ({ ...(previous ?? row), updatedAt: Date.now() }));
         break;
       }
-      case "abort": await request("abort"); break;
+      case "abort": {
+        const receipt = await request("abort");
+        // Stopping remains possible after workspace access is revoked. Reading queued text does not.
+        if (Array.isArray(receipt.returned) && receipt.returned.length) {
+          await this.#requireRowWorkspace(row);
+          check();
+          result = { returned: receipt.returned.filter(text => typeof text === "string" && text.length),
+            ...(receipt.stopUnconfirmed === true && { stopUnconfirmed: true }) };
+        }
+        break;
+      }
       case "rename":
         await request("set_session_name", { name: action.name });
         await this.#persist(id, previous => ({ ...(previous ?? row), name: action.name, autoTitle: undefined }));

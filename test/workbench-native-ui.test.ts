@@ -10,10 +10,17 @@ import { seedOpenedSessions } from "./opened-session-fixture.ts";
 const chrome = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 const native = test.skipIf(process.platform === "win32" || typeof Bun.WebView !== "function" || !chrome || !Bun.which("pi"));
 
-native("real workspace references, editable prompt library and isolated account cancelation", async () => {
+native("real workspace references, MCP tool selection, editable prompt library and isolated account cancelation", async () => {
+  const server = { command: process.execPath, exposure: "direct", env: { PRIVATE_KEY: "sensitive-value" },
+    args: ["--no-env-file", join(import.meta.dir, "provider", "mcp-fixture.ts")] };
   const f = await loopback();
   try {
+    await mkdir(join(f.profile, "extensions"));
+    await writeFile(join(f.profile, "extensions", "servers.ts"), 'export default function(pi){pi.registerMcpServer("local-test",' +
+      JSON.stringify(server) + ');pi.registerMcpServer("offline-test",{enabled:false,command:"never-run"})}');
 
+    await mkdir(join(f.profile, "prompts"));
+    await writeFile(join(f.profile, "prompts", "fix-test.md"), "Fix this: $ARGUMENTS");
     await mkdir(join(f.cwd, "src"));
     await writeFile(join(f.cwd, "src", "hello 文件.md"), "File body must stay private");
     const app = await http(f);
@@ -68,6 +75,29 @@ native("real workspace references, editable prompt library and isolated account 
       };
       await click('.session-link[data-session="' + id + '"]');
       await wait(query("#prompt-library-button") + "?.getClientRects().length");
+      const command = async (name: string) => {
+        await fill("#prompt", "/" + name);
+        await click("#send-command");
+        await wait(query("#prompt") + ".value===''");
+      };
+      await command("theme");
+      expect(await page.evaluate("document.activeElement.id")).toBe("theme");
+      await page.press("Escape");
+      await command("keybindings");
+      expect(await page.evaluate(query("#command-shortcuts") + ".open")).toBe(true);
+      await click("#command-dialog [data-close]");
+      await command("mcp");
+      const mcp = "[data-panel=mcp][open]";
+      await wait(query(mcp) + "?.innerText.includes('offline-test')");
+      expect(await page.evaluate(query(mcp) + ".innerText")).not.toMatch(/sensitive-value|never-run|PRIVATE_KEY/);
+      const remoteTool = mcp + " input[value=mcp__local_test__find]";
+      await wait(query(remoteTool) + "?.checked");
+      await click(remoteTool);
+      await click("[data-panel=tools] form button", "Save tool permissions");
+      await wait(query("#provider-panel > [role=status]") + "?.innerText.includes('Confirmed')");
+      await wait(query(remoteTool) + "?.checked===false");
+      expect(await page.evaluate(query("[data-panel=tools] input[value=read]") + ".checked")).toBe(true);
+      expect(f.requests.length).toBe(0);
       await fill("#prompt", "Check @hello");
       await wait(query("#inline-commands:not([hidden])") + "?.innerText.includes('hello 文件.md')");
       await page.press("ArrowDown");
@@ -90,6 +120,11 @@ native("real workspace references, editable prompt library and isolated account 
       await click(buttons, "Save");
       await click(buttons, "Insert into draft");
       await wait(query("#prompt") + ".value==='Check updated code' && document.activeElement.id==='prompt'");
+      expect(f.requests.length).toBe(0);
+      await command("templates");
+      await fill("#prompt", "Check updated code");
+      await click('[data-panel="prompts"] button', "fix-test");
+      expect(await page.evaluate(query("#prompt") + ".value")).toBe("/fix-test Check updated code");
       expect(f.requests.length).toBe(0);
       await click("#account-button");
       await wait("window.intercepted && document.querySelector('#account-body button[aria-label]')");

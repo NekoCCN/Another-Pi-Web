@@ -9,6 +9,8 @@ import { claimPiJournal, type PiJournalLease } from "../../native/web-pi-history
 import { changed, journal } from "./journal.ts";
 import { PiSession } from "./session.ts";
 import { PiAccount } from "./account.ts";
+import { scopeControl } from "./controls.ts";
+import { registeredModel } from "../model-options.ts";
 
 const unavailable = () => new WebError(503, "engine_unavailable", "找不到可用的 Pi，请检查 pi --version 和 ANOTHER_PI_WEB_BIN。");
 
@@ -115,6 +117,26 @@ export class Provider {
     const { sessionId, ...input } = fields;
     const session = typeof sessionId === "string" && this.#sessions.get(sessionId);
     if (!session) throw new WebError(409, "unknown_session", "Pi 会话未打开，请重新恢复会话。");
+    if (type === "provider_scope") {
+      const { directLocal, ...body } = input;
+      if (directLocal !== true || session.isChild || this.env.ANOTHER_PI_WEB_MANAGED_SERVICE === "1" ||
+          this.env.ANOTHER_PI_WEB_SERVICE_STDIN === "1") {
+        throw new WebError(403, "scope_local_only", "请从前台启动的本机直连工作台管理 Pi 模型范围。");
+      }
+      const action = scopeControl.parse(body);
+      if (action.action === "scopeSet") {
+        const { models } = await session.request("get_available_models", {}, timeout);
+        if (action.items.some(item => typeof item !== "number" && !registeredModel(models, item))) {
+          throw new WebError(409, "scope_model_missing", "选择的模型已不可用，请刷新模型列表。");
+        }
+        const state = await session.request("get_state", {}, timeout);
+        if (state.isStreaming || state.isCompacting || state.isBashRunning || state.pendingMessageCount ||
+            array(state.pendingDialogs).length || !this.#sessions.has(session.route)) {
+          throw new WebError(409, "session_busy", "请等当前会话空闲后再修改 Pi 模型范围。");
+        }
+      }
+      return this.#account.scope(action, timeout);
+    }
     if (type === "close_session" || type === "release_session") {
       if (type === "release_session") {
         const state = await session.request("get_state", {}, timeout);

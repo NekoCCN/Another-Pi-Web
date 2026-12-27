@@ -29,9 +29,24 @@
 
 工作台的固定列表不修改 Pi CLI 的 `--models` 或 `/scoped-models` 范围。若要按 Pi 原有范围向后轮换，请在「工具」中使用「下一模型 · Pi CLI」。
 
+## 管理 Pi CLI 的轮换范围
+
+在「模型」展开「Pi CLI 轮换范围」，或输入 `/scoped-models`。
+
+- 「本会话实际范围」显示 Pi 启动时解析出的模型顺序和规则指定的思考档。选择「按此顺序固定」可将模型顺序复制到当前浏览器，替换现有固定列表。浏览器固定列表不保存规则或思考档。
+- 「Pi 全局范围」显示本机 `settings.json` 中的 `enabledModels`。用上下箭头调整顺序，用 × 移除规则。也可先在下方固定可用模型，再点「追加固定项」。要按固定顺序重建范围，先点「改为全部可用模型」，再追加固定项。
+- 核对修改前后的规则后选择「保存到 Pi」并确认。改动会影响共用同一 Pi 配置的新会话，也可能改变其初始模型。已经打开的会话保留原范围。项目设置或启动参数可以覆盖全局值。「重新读取」可放弃未保存的修改。
+- 保留的通配符和思考档会原样保存。新加的模型使用准确的 `provider/modelId`。若原有通配符匹配多个模型，顺序以 Pi 实际解析结果为准。若把通配符替换为具体模型，原规则的思考档和未来可能匹配的模型不会随之复制。请在 Pi 配置中添加新的通配符或特殊模型名。
+
+全局编辑仅对手动启动的本机直连工作台开放，采用与[账号管理](pi-account.md)相同的官方 npm 版 Pi 1.8.0 安装校验。保存时使用 Pi 的文件锁，在锁内复核配置版本，只替换模型范围，其他字段保持不变。遇到配置变动、文件链接、权限不安全或锁占用时，请核对后重新读取。未创建配置文件时，只在首次确认保存后创建。
+
+全局编辑上限为 256 条规则、每条 256 个字符、配置文件 1 MiB。当前会话最多显示 512 个已解析模型。超出上限请在 Pi 中查看或修改。
+
 ## 参考
 
 - [Pi 1.8.0 session format](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/session-format.md)
 - [Pi 1.8.0 extensions](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/extensions.md)
+- [Pi 1.8.0 settings](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/settings.md)
+- [Pi 1.8.0 settings manager](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/src/core/settings-manager.ts)
 - [Pi keybindings](https://docs.earendil.com/pi/latest/keybindings)
 - [Pi slash commands](https://docs.earendil.com/pi/latest/slash-commands)

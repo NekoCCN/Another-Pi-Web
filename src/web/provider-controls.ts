@@ -1,3 +1,6 @@
+import { mcp } from "./capabilities.ts";
+import { parseBuiltinInput } from "./builtin-commands.ts";
+import { commandToken } from "./command-completion.ts";
 import { button, codeBlock, el, field, list, object, str, type Wire } from "./dom.ts";
 import { choice, section, type PanelActions } from "./provider-panel.ts";
 import { tr } from "./locale.ts";
@@ -84,7 +87,8 @@ export function providerControls(state: Wire, actions: PanelActions) {
     ? tr("已信任此项目配置", "Project configuration trusted")
     : tr("未信任项目配置，使用本机 Pi 确认。", "Project configuration is untrusted. Review it in local Pi.");
   if (!state.bridge) {
-    parts.push(el("p", "small muted", tr("Pi 扩展未加载，暂时不能更改工具权限。", "Load the Pi extension to manage tool permissions.")));
+    parts.push(section("mcp", tr("MCP 服务与工具 · 不可用", "MCP servers and tools · Unavailable"),
+      el("p", "small muted", tr("Pi 扩展未加载，暂时不能读取 MCP 和更改工具权限。", "Load the Pi extension to inspect MCP servers and manage tools."))));
   } else {
     const tools = el("form", "stack stack--tight");
     const approve = el("input");
@@ -94,6 +98,12 @@ export function providerControls(state: Wire, actions: PanelActions) {
     prompt.append(approve, tr("写入、执行命令和调用外部工具前询问", "Ask before edits, commands and external tools"));
     const grid = el("div", "provider-grid provider-list");
     const rows = list(state.tools).map(object);
+    const servers = el("div", "provider-list stack stack--tight");
+    for (const value of list(state.mcpServers)) {
+      const row = mcp(object(value));
+      if (row) servers.append(el("p", "small break", row.name + " · " + row.detail));
+    }
+    const mcpTools = el("div", "provider-grid provider-list");
     for (const tool of rows) {
       const control = el("input");
       control.type = "checkbox";
@@ -102,14 +112,19 @@ export function providerControls(state: Wire, actions: PanelActions) {
       control.value = str(tool.name);
       const item = el("label", "row small break");
       item.append(control, el("span", "", control.value + (tool.exposure && tool.exposure !== "direct" ? " · " + str(tool.exposure) : "")));
-      grid.append(item);
+      control.disabled = state.mode !== "standard";
+      (control.value.startsWith("mcp__") ? mcpTools : grid).append(item);
     }
     const apply = el("button", "button", tr("保存工具权限", "Save tool permissions"));
     tools.append(el("p", "small muted", trust), prompt,
       el("p", "small muted", tr("这里设置模型直接可见的工具。扩展或工具搜索仍可能提供间接调用。", "Controls tools directly visible to the model. Extensions or tool search can also expose tools.")), grid);
+    const help = servers.childElementCount || mcpTools.childElementCount
+      ? tr("仅显示 Pi 已报告的服务和工具。勾选后保存工具权限，仅影响当前会话。登录、重连和服务开关请在 Pi 终端中操作。",
+        "Only reported servers and tools are shown. Save tool permissions for this session. Use the Pi terminal for sign-in, reconnecting and server settings.")
+      : tr("Pi 暂未报告 MCP 服务或工具。可刷新工具页重试。", "Pi has not reported MCP servers or tools. Refresh the Tools panel to retry.");
+    tools.append(section("mcp", tr("MCP 服务与工具", "MCP servers and tools"), servers, mcpTools, el("p", "small muted", help)));
     if (state.mode !== "standard") {
       tools.append(el("p", "small muted", tr("切回 Standard 模式后可自选工具。", "Switch to Standard to customize tools.")));
-      for (const box of grid.querySelectorAll("input")) box.disabled = true;
     }
     tools.append(apply);
     tools.addEventListener("submit", event => {
@@ -130,11 +145,19 @@ export function providerControls(state: Wire, actions: PanelActions) {
   if (info.length) parts.push(section("extensions", tr("扩展消息", "Extension messages"), ...info));
   for (const [key, title] of [["skills", tr("技能", "Skills")], ["prompts", tr("提示模板", "Prompt templates")]]) {
     const names = list(state[key]).map(str).filter(Boolean);
-    if (!names.length) continue;
+    if (!names.length) {
+      parts.push(section(key, title + " · 0", el("p", "small muted", tr("Pi 未返回条目。", "Pi returned no entries."))));
+      continue;
+    }
     const rows = el("div", "provider-list stack stack--tight");
-    for (const name of names) rows.append(button(name, () => draft((key === "skills" ? "/skill:" : "/") + name + " "), "button--quiet small break"));
+    for (const name of names) {
+      const invocation = (key === "skills" ? "/skill:" : "/") + name;
+      if (commandToken.test(invocation) && parseBuiltinInput(invocation).kind === "plain") {
+        rows.append(button(name, () => draft(invocation + " ", true), "button--quiet small break"));
+      } else rows.append(el("p", "small muted break", name + tr(" · 请在 Pi 中使用", " · Use in Pi")));
+    }
     parts.push(section(key, title + " · " + names.length,
-      el("p", "small muted", tr("点选名称加入草稿，发送前可编辑。", "Choose a name to insert it into the draft.")), rows));
+      el("p", "small muted", tr("点选名称插入草稿开头，发送前可编辑。", "Choose a name to insert it at the start of the draft.")), rows));
   }
   return parts;
 }

@@ -32,7 +32,7 @@ function extension({ name, enabled, origin }: Wire): Row | undefined {
   return { name, detail: (enabled ? tr("已启用", "Enabled") : tr("已停用", "Disabled")) + provenance };
 }
 
-function mcp({ name, status, toolCount }: Wire): Row | undefined {
+export function mcp({ name, status, toolCount }: Wire): Row | undefined {
   const label = mcpLabels.get(str(status));
   if (!label || typeof name !== "string" || !surfaceName.test(name) ||
     typeof toolCount !== "number" || !Number.isSafeInteger(toolCount) || toolCount < 0) return;

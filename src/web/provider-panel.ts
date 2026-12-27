@@ -7,7 +7,7 @@ export type PanelActions = {
   cwd: string;
   save: (settings: Wire) => void;
   run: (action: string, fields?: Wire) => void;
-  draft: (text: string) => void;
+  draft: (text: string, prefix?: boolean) => void;
 };
 
 export function choice(label: string, name: string, current: string, options: readonly (readonly [string, string])[]) {
@@ -39,7 +39,7 @@ export function bindProviderPanel(api: Api, providerControls: (state: Wire, acti
   const refresh = button(tr("刷新", "Refresh"), () => void load(), "button--quiet small");
   panel.querySelector("header")!.append(refresh);
   panel.append(status, receipt, body);
-  let active: { id: string; cwd: string; changed: () => void; draft: (text: string) => void } | undefined;
+  let active: { id: string; cwd: string; changed: () => void; draft: (text: string, prefix?: boolean) => void } | undefined;
   let read: AbortController | undefined;
   let poll: number | undefined;
   let focusPanel: string | undefined;
@@ -122,7 +122,7 @@ export function bindProviderPanel(api: Api, providerControls: (state: Wire, acti
     body.replaceChildren();
     panel.hidden = true;
   }
-  function show(id: string, cwd: string, changed: () => void, draft: (text: string) => void, target?: string, reload = false) {
+  function show(id: string, cwd: string, changed: () => void, draft: (text: string, prefix?: boolean) => void, target?: string, reload = false) {
     if (active?.id === id) {
       if (target || (reload && !body.contains(document.activeElement))) {
         focusPanel = target;

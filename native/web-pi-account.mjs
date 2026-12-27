@@ -1,7 +1,8 @@
 // This file also exports the challenge policy used by the workbench. Only the
 // dedicated Node entry below may load the SDK or touch Pi's credential file.
-import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, readdirSync,
+  realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -133,7 +134,7 @@ function verifyPackage(root, name, expected) {
   requireCondition(pkg.name === "@earendil-works/" + name && pkg.version === "1.8.0");
 }
 
-async function loadSdk(binary) {
+async function loadSdk(binary, settingsOnly = false) {
   const [major, minor] = process.versions.node.split(".").map(Number);
   requireCondition(major > 22 || (major === 22 && minor >= 19));
   const cli = realpathSync(binary);
@@ -146,7 +147,9 @@ async function loadSdk(binary) {
   checkOwned(dirname(scope), true);
   verifyPackage(root, "pi-coding-agent", "77d4815fe172ad1e996ba6d774b1d93c1e4e9ca04c3dc3fa66523656f9a1ebd5");
   const file = name => pathToFileURL(join(root, "dist", "core", name + ".js")).href;
-  const { findPackageJSON } = await import("node:module");
+  const { createRequire, findPackageJSON } = await import("node:module");
+  // Use the same lock as Pi's FileSettingsStorage, also for first creation.
+  if (settingsOnly) return createRequire(file("settings-manager"))("proper-lockfile");
   const dependency = findPackageJSON("@earendil-works/pi-ai", file("model-runtime"));
   const ai = dirname(dependency);
   // A prefix install can hoist pi-ai, a global npm install usually nests it.
@@ -189,6 +192,91 @@ function checkProfile(profile) {
 function revision(auth) {
   const file = lstatSync(auth, { bigint: true });
   return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join("/");
+}
+
+// Replace just the top-level array, preserving other settings byte-for-byte
+// (including numbers that would lose precision on a JSON round trip).
+function editScope(source, config, patterns) {
+  const encoded = JSON.stringify(patterns);
+  if (!Object.hasOwn(config, "enabledModels")) {
+    const at = source.indexOf("{") + 1;
+    return source.slice(0, at) + '"enabledModels":' + encoded + (Object.keys(config).length ? "," : "") + source.slice(at);
+  }
+  let depth = 0, from = -1, to = -1;
+  for (const token of source.matchAll(/"(?:[^"\\]|\\.)*"|[\[\]{}]/gu)) {
+    const value = token[0];
+    if (value === "{" || value === "[") depth++;
+    else if (value === "}" || value === "]") {
+      if (--depth === 1 && from >= 0 && to < 0) to = token.index + 1;
+    } else if (depth === 1 && JSON.parse(value) === "enabledModels" &&
+        /^\s*:/u.test(source.slice(token.index + value.length))) {
+      requireCondition(from < 0);
+      from = source.indexOf("[", token.index + value.length);
+    }
+  }
+  requireCondition(from >= 0 && to > from);
+  return source.slice(0, from) + encoded + source.slice(to);
+}
+
+function modelScope({ profile, action, revision: expected, items, confirmed }, { lockSync }) {
+  const path = join(profile, "settings.json");
+  const identity = () => {
+    checkOwned(profile, true);
+    requireCondition(isAbsolute(profile) && realpathSync(profile) === profile);
+    const dir = lstatSync(profile, { bigint: true });
+    const file = lstatSync(path, { throwIfNoEntry: false });
+    if (file) {
+      checkOwned(path, false);
+      requireCondition(file.nlink === 1 && file.size <= 1024 * 1024 && realpathSync(path) === path);
+      if (process.platform !== "win32") requireCondition(file.uid === process.getuid() && (file.mode & 0o200));
+    }
+    return createHash("sha256").update([dir.dev, dir.ino, file ? revision(path) : "missing"].join("/")).digest("hex");
+  };
+  identity();
+  const release = lockSync(path, { realpath: false });
+  try {
+    const current = identity();
+    if (action === "scopeSet" && current !== expected) return { type: "conflict" };
+    const exists = lstatSync(path, { throwIfNoEntry: false });
+    let source = "{}";
+    if (exists) {
+      const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const file = fstatSync(fd);
+        requireCondition(file.isFile() && file.ino === exists.ino && file.dev === exists.dev && file.size <= 1024 * 1024);
+        source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(fd));
+      } finally { closeSync(fd); }
+    }
+    requireCondition(identity() === current);
+    const config = JSON.parse(source.replace(/^\uFEFF/u, ""));
+    requireCondition(config && typeof config === "object" && !Array.isArray(config));
+    const before = Object.hasOwn(config, "enabledModels") ? config.enabledModels : [];
+    const valid = value => typeof value === "string" && value.length > 0 && value.length <= 256 && !/[\p{Cc}\p{Cf}]/u.test(value);
+    requireCondition(Array.isArray(before) && before.length <= 256 && before.every(valid));
+    if (action === "scopeRead") return { patterns: before, revision: current };
+    requireCondition(action === "scopeSet" && confirmed === true && Array.isArray(items) && items.length <= 256);
+    const patterns = items.map(item => Number.isInteger(item) ? before[item] : item.provider + "/" + item.modelId);
+    requireCondition(patterns.every(valid));
+    if (JSON.stringify(before) === JSON.stringify(patterns)) return { patterns, revision: current };
+    const output = editScope(source, config, patterns);
+    requireCondition(Buffer.byteLength(output) <= 1024 * 1024);
+    const staging = join(profile, ".scope-" + randomUUID());
+    const fd = openSync(staging, "wx", 0o600);
+    try {
+      try {
+        writeFileSync(fd, output);
+        if (exists && process.platform !== "win32" && exists.gid === fstatSync(fd).gid) fchmodSync(fd, exists.mode & 0o777);
+        fsyncSync(fd);
+      }
+      finally { closeSync(fd); }
+      if (identity() !== current) return { type: "conflict" };
+      if (exists) renameSync(staging, path);
+      else linkSync(staging, path);
+    } finally {
+      try { unlinkSync(staging); } catch (error) { if (error?.code !== "ENOENT") throw error; }
+    }
+    return { patterns, revision: identity() };
+  } finally { release(); }
 }
 
 async function operate({ profile, action, provider }, sdk, { send, signal, save }) {
@@ -320,7 +408,7 @@ export async function runAccountHelper(load = loadSdk) {
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", part => {
     pending += part;
-    if (pending.length > 16384) return cancel();
+    if (pending.length > 128 * 1024) return cancel();
     let index;
     while ((index = pending.indexOf("\n")) !== -1) {
       const row = pending.slice(0, index);
@@ -332,11 +420,15 @@ export async function runAccountHelper(load = loadSdk) {
   });
   const timer = setTimeout(cancel, 910_000);
   try {
-    const input = JSON.parse(await first);
+    const row = await first;
+    const input = JSON.parse(row);
+    requireCondition(input.action === "scopeSet" || row.length <= 16384);
+    const scope = input.action === "scopeRead" || input.action === "scopeSet";
     let sdk;
-    try { sdk = await load(input.binary); }
+    try { sdk = await load(input.binary, scope); }
     catch { send({ type: "unsupported" }); return; }
     signal.throwIfAborted();
+    if (scope) return send(modelScope(input, sdk));
     const providers = await operate(input, sdk, { send, signal, save });
     send(providers === "conflict" ? { type: "conflict" } : { type: "complete", providers });
   } catch {

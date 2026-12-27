@@ -57,6 +57,37 @@ async function workbench() {
 const testCli = test.skipIf(!Bun.which(cli));
 const tasks = (data: WireObject) => rows(record(data.tasks).rows);
 
+testCli("HTTP children respect selected tools, read/chat modes and the parent's approval setting", async () => {
+  await using app = await workbench();
+  const { f, api, until, path, runtime } = app;
+  const dispatch = async () => api(path + "/acp", { surface: "agent", input: {
+    requestId: crypto.randomUUID(), role: "explore", source: "native", prompt: "Inspect only",
+  } });
+  const tools = (index: number) => rows(f.requests[index]?.tools).map(item => record(item.function).name).sort();
+  const completed = (n: number) => until(runtime, data => tasks(data).filter(row => row.status === "completed").length === n);
+  const file = join(f.cwd, "checked.txt");
+  await writeFile(file, "original");
+  await api(path + "/provider-settings", { activeTools: ["write"], askBeforeTools: true });
+  f.replies.push({ tool: "write", args: { path: "checked.txt", content: "changed" } }, "declined");
+  await dispatch();
+  await until(runtime, data => tasks(data).some(row => row.status === "paused"));
+  expect(tools(0)).toEqual(["write"]);
+  const prompt = rows(record((await api(path)).state).pendingDialogs)[0]!;
+  expect(prompt).toMatchObject({ method: "confirm", message: "checked.txt" });
+  await expect(api(path + "/provider-settings", { askBeforeTools: false })).rejects.toThrow("session_busy");
+  await api(path + "/actions", { action: "answer", requestId: prompt.id, confirmed: false });
+  await completed(1);
+  expect(await Bun.file(file).text()).toBe("original");
+  await api(path + "/provider-settings", { mode: "read" });
+  await dispatch();
+  await completed(2);
+  expect(tools(2)).toEqual(["find", "grep", "ls", "read"]);
+  await api(path + "/provider-settings", { mode: "chat" });
+  await dispatch();
+  await completed(3);
+  expect(tools(3)).toEqual([]);
+}, 40_000);
+
 testCli("HTTP runs parallel CLI sessions, isolates results, projects transcripts and cancels a live child", async () => {
   await using app = await workbench();
   const { f, api, until, path, runtime } = app;

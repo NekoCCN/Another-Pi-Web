@@ -91,7 +91,18 @@ export default function webPi(pi) {
   let askBeforeTools = false;
   let standard;
   let customTools;
+  const child = process.env.ANOTHER_PI_WEB_CHILD === "1";
+  let inherited;
   let localTools = new Set();
+  const toolSource = tool => tool?.sourceInfo?.path && JSON.stringify([tool.sourceInfo.path, tool.exposure]);
+  function childPermissions(ctx) {
+    const trusted = ctx.isProjectTrusted();
+    const all = new Map(pi.getAllTools().map(tool => [tool.name, tool]));
+    const tools = pi.getActiveTools().filter(name => !localTools.has(name) &&
+      !["send_file", "send_link", "render_genui"].includes(name)).sort().map(name => [name, toolSource(all.get(name))]);
+    if (typeof trusted !== "boolean" || tools.length > 2048 || tools.some(([, source]) => !source)) throw new Error("Unverified tools");
+    return { mode, askBeforeTools, trusted, tools };
+  }
   const builtinRead = name => readOnly.has(name) &&
     pi.getAllTools().some(tool => tool.name === name && tool.sourceInfo?.path === `builtin:${name}`);
   function applyMode(next, activeTools) {
@@ -135,27 +146,33 @@ export default function webPi(pi) {
       extensions: [...extensions].map(name => ({ name, enabled: true })),
       mcpServers: [...servers.values()],
       ...(inventory && { providers: providerInventory(ctx), modelsError: Boolean(ctx.modelRegistry.getError?.()),
+        scopedModels: ctx.scopedModels?.slice(0, 513).map(({ model: { provider, id }, thinkingLevel }) =>
+          ({ provider, id, thinkingLevel })),
         skills: commands.filter(row => row.source === "skill").map(row => row.name.replace(/^skill:/u, "")),
         prompts: commands.filter(row => row.source === "prompt").map(row => row.name) }) };
   }
   pi.on("session_start", (_event, ctx) => {
-    if (process.env.ANOTHER_PI_WEB_CHILD !== "1") localTools = addTools(pi);
+    if (!child) localTools = addTools(pi);
     const saved = ctx.sessionManager.getEntries().findLast(row => row.type === "custom" && row.customType === settingsTag)?.data;
     askBeforeTools = saved?.askBeforeTools === true;
     const names = new Set(pi.getAllTools().filter(tool => tool.exposure !== "hidden").map(tool => tool.name));
     if (Array.isArray(saved?.activeTools)) applyMode("standard", saved.activeTools.filter(name => names.has(name)));
     if (["read", "plan", "chat"].includes(saved?.mode)) applyMode(saved.mode);
+    // A fresh or reloaded child has no tool authority until the parent snapshot is applied.
+    if (child) pi.setActiveTools([]);
     post(ctx, { kind: "ready", mode, cwd: ctx.cwd, id: ctx.sessionManager.getSessionId() });
   });
   pi.on("session_tree", () => { if (mode !== "standard") applyMode(mode); });
   pi.on("before_agent_start", event => {
-    if (mode !== "standard") applyMode(mode);
+    if (child) pi.setActiveTools(inherited ? [...inherited.keys()] : []);
+    else if (mode !== "standard") applyMode(mode);
     if (mode === "plan") return { systemPrompt: event.systemPrompt +
       "\nPlanning mode. Inspect available information and propose a concrete plan. Do not implement changes." };
   });
   pi.on("tool_call", async (event, ctx) => {
     const name = event.toolName;
-    if (mode === "chat" || (mode !== "standard" && !builtinRead(name))) {
+    if (mode === "chat" || (mode !== "standard" && !builtinRead(name)) ||
+        (child && (!inherited?.has(name) || inherited.get(name) !== toolSource(pi.getAllTools().find(tool => tool.name === name))))) {
       return { block: true, reason: "This tool is disabled in the selected workbench mode." };
     }
     if (askBeforeTools && !builtinRead(name) && !localTools.has(name)) {
@@ -176,6 +193,7 @@ export default function webPi(pi) {
       const reply = data => post(ctx, { kind: "receipt", id: request.id, data });
       try {
         if (request.type === "inspect") return reply(inspect(ctx, request.inventory === true));
+        if (request.type === "child_permissions") return reply(childPermissions(ctx));
         if (request.type === "profile") {
           const model = ctx.modelRegistry.find(request.provider, request.modelId);
           if (!model) return reply({ error: "model_not_found" });
@@ -187,6 +205,17 @@ export default function webPi(pi) {
             source: level !== desired ? "clamped" : selected ? "model-default" : settings.defaultThinkingLevel ? "global" : "session" });
         }
         if (!ctx.isIdle() || ctx.hasPendingMessages()) return reply({ error: "streaming" });
+        if (request.type === "inherit_permissions") {
+          const access = request.permissions;
+          if (!child || inherited || typeof access.trusted !== "boolean" || access.trusted !== ctx.isProjectTrusted() ||
+              !["standard", "read", "chat", "plan"].includes(access.mode) || typeof access.askBeforeTools !== "boolean" ||
+              !Array.isArray(access.tools) || access.tools.length > 2048) return reply({ error: "invalid_permissions" });
+          inherited = new Map(access.tools);
+          mode = access.mode;
+          askBeforeTools = access.askBeforeTools;
+          pi.setActiveTools([...inherited.keys()]);
+          return reply(childPermissions(ctx));
+        }
         if (request.type === "configure") {
           if (request.mode || request.activeTools) applyMode(request.mode ?? "standard", request.activeTools);
           if (typeof request.askBeforeTools === "boolean") askBeforeTools = request.askBeforeTools;

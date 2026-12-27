@@ -14,6 +14,11 @@ describe("builtin command allowlist", () => {
     expect(parseBuiltinInput("/rules ../AGENTS.md").kind).toBe("malformed");
   });
 
+  test.each(["/theme", "/keybindings", "/mcp"])("%s opens a Web control without accepting terminal options", text => {
+    expect(opensReadOnlyView(text)).toBe(true);
+    expect(parseBuiltinInput(text + " set").kind).toBe("malformed");
+  });
+
   test("every picker entry invokes its own parse path", () => {
     const seen = new Set<string>();
     for (const entry of BUILTIN_COMMANDS) {
@@ -191,10 +196,7 @@ describe("known TUI-only commands never reach the model", () => {
   test.each([
     ["/reasoning off"],
     ["/efforts high"],
-    ["/keybindings"],
     ["/trust"],
-    ["/theme"],
-    ["/keybindings"],
     ["/quit"],
     ["/exit"],
     ["/share"],
@@ -207,9 +209,9 @@ describe("known TUI-only commands never reach the model", () => {
   });
 
   test("unsupported form carries the name for the UI report", () => {
-    expect(parseBuiltinInput("/keybindings")).toEqual({
+    expect(parseBuiltinInput("/quit")).toEqual({
       kind: "tui-only",
-      name: "keybindings",
+      name: "quit",
     });
   });
 });
@@ -228,7 +230,7 @@ describe("malformed builtin attempts never fall through", () => {
     ["control code is rejected", "/rename \u0001"],
     ["control glued to a builtin head is refused", "/model\u0000"],
     ["vertical tab glued to a builtin head is refused", "/copy\u000b"],
-    ["control glued to a TUI-only head is refused", "/keybindings\u0000"],
+    ["control glued to a TUI-only head is refused", "/quit\u0000"],
     ["persistence flag is rejected", "/model --default"],
     ["extra arguments are rejected", "/copy all"],
   ])("%s", (_label, text) => {

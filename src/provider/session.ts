@@ -468,6 +468,10 @@ export class PiSession {
       case "set_auto_compaction": return this.#peer.request(type, pick(fields, ["enabled"]), timeout);
       case "compact": return this.#peer.request(type, pick(fields, ["customInstructions"]), timeout);
       case "provider_options": return this.#options();
+      case "get_child_permissions": return this.#extension("child_permissions");
+      case "inherit_permissions":
+        if (!this.isChild) throw unsupported();
+        return this.#extension("inherit_permissions", pick(fields, ["permissions"]));
       case "provider_configure": return this.#configure(fields);
       case "provider_action": return this.#control(fields);
       case "provider_mode": {
@@ -480,10 +484,19 @@ export class PiSession {
       case "prompt":
       case "steer":
       case "follow_up": return this.#send(type, fields, timeout);
-      case "abort":
-        await this.#peer.request("clear_queue", {}, timeout);
-        for (const id of this.#dialogs.keys()) await this.#answer({ uiRequestId: id, cancelled: true });
-        return this.#peer.request(type, {}, timeout);
+      case "abort": {
+        // Pi continues pending inputs after abort unless clear_queue runs first.
+        const removed = await this.#peer.request("clear_queue", {}, timeout);
+        const returned = [...array(removed.steering), ...array(removed.followUp)].map(str).filter(Boolean);
+        try {
+          for (const id of this.#dialogs.keys()) await this.#answer({ uiRequestId: id, cancelled: true });
+          await this.#peer.request(type, {}, timeout);
+        } catch (error) {
+          if (this.isChild || !returned.length) throw error;
+          return { returned, stopUnconfirmed: true };
+        }
+        return returned.length ? { returned } : {};
+      }
       case "extension_ui_response": return this.#answer(fields);
       case "read_project_file": return instructions(this.source.cwd, fields.path);
       case "navigate_tree": return this.#changeTree("navigate", pick(fields, ["targetId", "expectedLeafId", "summary"]), timeout);
