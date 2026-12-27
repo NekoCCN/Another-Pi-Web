@@ -1,11 +1,16 @@
+import { reportZip } from "./report.ts";
+import type { PeerPlugins } from "../plugin-bridge.ts";
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { HistoryRowSink } from "../bounded-messages.ts";
 import { WebError, array, dialog, pick, record } from "../protocol.ts";
 import type { WireObject } from "../protocol.ts";
-import { inventory, piMode, providerControl, providerSettings } from "./controls.ts";
+import { inventory, llamaResult, piMode, providerControl, providerSettings } from "./controls.ts";
 import { changed, entriesPage, header, instructions } from "./journal.ts";
+import { inspectJsonl } from "./jsonl.ts";
+import type { McpView } from "./controls.ts";
+import { McpRuntime } from "./mcp.ts";
 import { Peer } from "./peer.ts";
 import { projectShellMessage, UserShell } from "./shell.ts";
 import { PartialMessage } from "./stream.ts";
@@ -24,6 +29,7 @@ type Receipt = { data?: WireObject };
 export class PiSession {
   readonly route = crypto.randomUUID();
   readonly #peer: Peer;
+  readonly #mcp: McpRuntime;
   readonly #channel = "apw-" + crypto.randomUUID().replaceAll("-", "");
   readonly #receipts = new Map<string, Receipt>();
   readonly #requests = new Map<string, { signature: string; pending: Promise<WireObject> }>();
@@ -54,11 +60,13 @@ export class PiSession {
   #startupDialog = false;
 
   constructor(readonly source: Source, command: readonly [string, ...string[]], env: NodeJS.ProcessEnv, fields: WireObject,
-    readonly emit: (event: WireObject) => void, onExit: () => void, leaseFd?: number) {
+    readonly emit: (event: WireObject) => void, onExit: () => void, leaseFd?: number, private readonly plugins?: PeerPlugins) {
     this.#autoTitle = fields.auto_title === true;
     this.isChild = fields.isChild === true;
     this.#scratch = basename(source.path) === "source.jsonl" && !fields.retain_on_disconnect;
     const args = [...command.slice(1)];
+    for (const path of plugins?.skills ?? []) args.push("--skill", path);
+    for (const path of plugins?.prompts ?? []) args.push("--prompt-template", path);
     if (this.isChild || this.#scratch) {
       for (let i = args.length - 2; i >= 0; i--) {
         if (args[i] === "--extension" && ["web-send-file.mjs", "web-genui.mjs"].includes(basename(args[i + 1]))) args.splice(i, 2);
@@ -68,7 +76,9 @@ export class PiSession {
     }
     const { ANOTHER_PI_WEB_ALLOW_SHELL, ...piEnv } = env;
     this.#peer = new Peer([command[0], ...args, "--session-dir", dirname(source.path), "--session", source.path],
-      source.cwd, frame => this.#receive(frame), onExit, { ...piEnv, PI_OFFLINE: "1", ANOTHER_PI_WEB_CHANNEL: this.#channel }, leaseFd);
+      source.cwd, frame => this.#receive(frame), onExit, { ...piEnv, PI_OFFLINE: "1", ANOTHER_PI_WEB_CHANNEL: this.#channel,
+        ANOTHER_PI_WEB_PEER_MCP: plugins ? JSON.stringify(plugins.servers) : undefined }, leaseFd);
+    this.#mcp = new McpRuntime(env.PI_CODING_AGENT_DIR, source.cwd, this.#peer);
     this.#userShell = new UserShell(ANOTHER_PI_WEB_ALLOW_SHELL === "1" && !this.#scratch && !this.isChild,
       source.cwd, this.#peer, message => {
         this.#userShellRow = this.#userShell.running ?
@@ -89,6 +99,18 @@ export class PiSession {
   async open(timeout: number) {
     try {
       const state = await this.#state(timeout);
+      if (this.plugins?.skills.length || this.plugins?.prompts.length) {
+        const commands = array((await this.#peer.request("get_commands", {}, timeout)).commands).map(record);
+        for (const path of [...this.plugins.skills, ...this.plugins.prompts]) {
+          const skill = basename(path) === "SKILL.md";
+          const name = skill ? "skill:" + basename(dirname(path)) : basename(path, ".md");
+          const found = commands.filter(item => item.name === name);
+          if (found.length !== 1 || found[0].source !== (skill ? "skill" : "prompt") ||
+              record(found[0].sourceInfo).path !== path) {
+            throw new WebError(409, "plugin_conflict", "Pi 未独立载入所选资源，请检查重名或改用草稿。");
+          }
+        }
+      }
       this.#ready = true;
       if (state.sessionName) this.#autoTitle = false;
       return { sessionId: this.route, state, attached: false };
@@ -103,7 +125,7 @@ export class PiSession {
     this.#userShell.stop();
     for (const pending of this.#dialogs.values()) clearTimeout(pending.timer);
     this.#dialogs.clear();
-    return this.#peer.stop();
+    return this.#peer.stop().finally(() => this.plugins?.close());
   }
 
   #notify(event: WireObject) {
@@ -182,6 +204,7 @@ export class PiSession {
   }
 
   #ui(frame: WireObject) {
+    if (this.#mcp.capture(frame)) return;
     if (frame.method === "setStatus" && frame.statusKey === this.#channel) {
       let value: WireObject;
       try { value = record(JSON.parse(str(frame.statusText))); } catch { return; }
@@ -340,8 +363,32 @@ export class PiSession {
       Promise.all([this.#state(), this.#extension("inspect")]));
     if (action === "abortBash") return this.#userShell.cancel(parsed.data);
     if (this.#userShell.busy) throw busy();
+    if (action === "report") {
+      if (this.isChild || this.#scratch) throw unsupported();
+      const { reason, includeDetails } = parsed.data;
+      return reportZip(async path => (await this.#extension("report", { path, reason, includeDetails }, 40_000)).saved === true);
+    }
+    if (action === "llama") {
+      if (this.isChild || this.#scratch) throw unsupported();
+      const result = llamaResult.safeParse(await this.#extension("llama", parsed.data.input, 28_000));
+      if (!result.success) throw unsupported();
+      if (result.data.synced) this.#notify({ type: "model_changed" });
+      return result.data;
+    }
     if (action === "abortRetry") return this.#peer.request("abort_retry");
     if (action === "bookmark") return this.#changeTree("bookmark", pick(parsed.data, ["targetId", "expectedLeafId", "label"]));
+    if (action === "journalCheck" || action === "exportJsonl") {
+      const idle = async () => {
+        const state = await this.#state();
+        if (this.isChild || this.#scratch || this.#treeBusy || this.#retrying || state.isStreaming || state.isCompacting ||
+            state.isBashRunning || state.pendingMessageCount || this.#dialogs.size) throw busy();
+      };
+      await idle();
+      const result = await inspectJsonl(this.source, () => this.#peer.request("get_entries"),
+        action === "exportJsonl" ? parsed.data.scope : undefined);
+      await idle();
+      return result;
+    }
     if (action === "exportHtml") {
       const dir = await mkdtemp(join(this.source.cwd, ".another-pi-export-"));
       const path = join(dir, "session.html");
@@ -350,7 +397,7 @@ export class PiSession {
       return { path };
     }
     if (action === "reload") {
-      const receipt = await this.#extension("reload", {}, 45_000);
+      const receipt = await this.#mcp.reload(() => this.#extension("reload", {}, 45_000));
       this.#notify({ type: "loaded_surfaces_changed" });
       return receipt;
     }
@@ -433,7 +480,22 @@ export class PiSession {
     return response;
   }
 
+  mcpKnown(revision: string) {
+    return !this.isChild && !this.#scratch && !this.#mcp.busy && this.#mcp.known(revision);
+  }
+
+  async mcp(view: McpView, reconnect?: string) {
+    const state = await this.#state();
+    if (this.isChild || this.#scratch || this.#treeBusy || this.#retrying || this.#userShell.busy || this.#dialogs.size ||
+        state.isStreaming || state.isCompacting || state.pendingMessageCount || state.isBashRunning || this.#mcp.busy) {
+      if (reconnect) throw busy();
+      return { ...view, runtime: "busy" };
+    }
+    return this.#mcp.inspect(view, reconnect);
+  }
+
   async request(type: string, fields: WireObject, timeout?: number, onHistoryRow?: HistoryRowSink): Promise<WireObject> {
+    if (this.#mcp.busy && !type.startsWith("get_") && !["abort", "extension_ui_response"].includes(type)) throw busy();
     if (this.#treeBusy && !type.startsWith("get_") && !["abort", "extension_ui_response"].includes(type)) throw busy();
     if (this.#userShell.busy && !type.startsWith("get_") &&
         !["provider_options", "provider_action", "extension_request", "extension_ui_response"].includes(type) &&

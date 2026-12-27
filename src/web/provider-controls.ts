@@ -2,7 +2,14 @@ import { mcp } from "./capabilities.ts";
 import { parseBuiltinInput } from "./builtin-commands.ts";
 import { commandToken } from "./command-completion.ts";
 import { button, codeBlock, el, field, list, object, str, type Wire } from "./dom.ts";
+import { markdownPreview } from "./provider-markdown.ts";
+import { reportControls } from "./provider-report.ts";
 import { choice, section, type PanelActions } from "./provider-panel.ts";
+import { llamaControls } from "./provider-llama.ts";
+import { journalControls } from "./provider-journal.ts";
+import { mcpControls } from "./provider-mcp.ts";
+import { packageControls } from "./provider-packages.ts";
+import { trustControl } from "./provider-trust.ts";
 import { tr } from "./locale.ts";
 
 function shellControl(state: Wire, { cwd, run }: PanelActions) {
@@ -57,7 +64,6 @@ export function providerControls(state: Wire, actions: PanelActions) {
   quick.append(
     button(tr("下一模型 · Pi CLI", "Next model · Pi CLI"), () => run("cycleModel")),
     button(tr("下一思考档", "Next thinking level"), () => run("cycleThinking")),
-    button(tr("导出 HTML", "Export HTML"), () => run("exportHtml")),
   );
   if (state.bridge) quick.append(button(tr("重载资源", "Reload resources"), () => run("reload")));
   if (state.retrying) quick.append(button(tr("停止重试", "Stop retrying"), () => run("abortRetry"), "button--danger"));
@@ -81,11 +87,13 @@ export function providerControls(state: Wire, actions: PanelActions) {
     const data = new FormData(form);
     save({ ...Object.fromEntries(data), autoRetry: retry.checked });
   });
-  const parts: HTMLElement[] = [quick, section("queue", tr("投递与重试", "Queue and retries"), form)];
+  const parts: HTMLElement[] = [quick, section("queue", tr("投递与重试", "Queue and retries"), form), journalControls(state, actions),
+    markdownPreview(state, actions), llamaControls(state, actions), reportControls(state, actions),
+    packageControls(state, actions), trustControl(state, actions)];
 
   const trust = state.trusted === undefined ? "" : state.trusted
     ? tr("已信任此项目配置", "Project configuration trusted")
-    : tr("未信任项目配置，使用本机 Pi 确认。", "Project configuration is untrusted. Review it in local Pi.");
+    : tr("当前会话未信任项目配置。可在「项目信任」中核对。", "This session does not trust the project. Review it under Project trust.");
   if (!state.bridge) {
     parts.push(section("mcp", tr("MCP 服务与工具 · 不可用", "MCP servers and tools · Unavailable"),
       el("p", "small muted", tr("Pi 扩展未加载，暂时不能读取 MCP 和更改工具权限。", "Load the Pi extension to inspect MCP servers and manage tools."))));
@@ -118,11 +126,8 @@ export function providerControls(state: Wire, actions: PanelActions) {
     const apply = el("button", "button", tr("保存工具权限", "Save tool permissions"));
     tools.append(el("p", "small muted", trust), prompt,
       el("p", "small muted", tr("这里设置模型直接可见的工具。扩展或工具搜索仍可能提供间接调用。", "Controls tools directly visible to the model. Extensions or tool search can also expose tools.")), grid);
-    const help = servers.childElementCount || mcpTools.childElementCount
-      ? tr("仅显示 Pi 已报告的服务和工具。勾选后保存工具权限，仅影响当前会话。登录、重连和服务开关请在 Pi 终端中操作。",
-        "Only reported servers and tools are shown. Save tool permissions for this session. Use the Pi terminal for sign-in, reconnecting and server settings.")
-      : tr("Pi 暂未报告 MCP 服务或工具。可刷新工具页重试。", "Pi has not reported MCP servers or tools. Refresh the Tools panel to retry.");
-    tools.append(section("mcp", tr("MCP 服务与工具", "MCP servers and tools"), servers, mcpTools, el("p", "small muted", help)));
+    const sessionTools = section("mcp-tools", tr("MCP 工具 · 仅此会话", "MCP tools · This session"), mcpTools);
+    if (mcpTools.childElementCount) tools.append(sessionTools);
     if (state.mode !== "standard") {
       tools.append(el("p", "small muted", tr("切回 Standard 模式后可自选工具。", "Switch to Standard to customize tools.")));
     }
@@ -131,7 +136,15 @@ export function providerControls(state: Wire, actions: PanelActions) {
       event.preventDefault();
       save({ askBeforeTools: approve.checked, ...(state.mode === "standard" ? { activeTools: new FormData(tools).getAll("activeTools") } : {}) });
     });
-    parts.push(section("tools", tr("工具与审批", "Tools and approvals") + " · " + rows.filter(tool => tool.active).length + "/" + rows.length, tools));
+    const toolPanel = section("tools", tr("工具与审批", "Tools and approvals") + " · " + rows.filter(tool => tool.active).length + "/" + rows.length, tools);
+    if (mcpTools.childElementCount) {
+      servers.prepend(button(tr("调整会话工具权限", "Edit session tool permissions"), () => {
+        toolPanel.open = sessionTools.open = true;
+        sessionTools.querySelector("summary")?.focus();
+        sessionTools.scrollIntoView({ block: "nearest" });
+      }));
+    }
+    parts.push(toolPanel, mcpControls(state, actions, servers));
   }
 
   const shell = object(state.shell);

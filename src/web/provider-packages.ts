@@ -1,0 +1,127 @@
+import { RequestError } from "./api.ts";
+import { button, el, field, list, notice, object, option, str, type Wire } from "./dom.ts";
+import { tr } from "./locale.ts";
+import { section, type PanelActions } from "./provider-panel.ts";
+
+const labels = new Map([
+  ["extensions", tr("扩展", "Extensions")], ["skills", tr("技能", "Skills")],
+  ["prompts", tr("提示模板", "Prompt templates")], ["themes", tr("主题", "Themes")],
+]);
+const issues = new Map([
+  ["missing", tr("本机 Pi 目录中找不到此包。", "Not installed in this Pi directory.")],
+  ["blocked", tr("部分路径、权限或清单无法安全核验。", "Some paths, permissions or manifests could not be verified.")],
+  ["version", tr("安装版本与设置不符。", "Installed version does not match settings.")],
+  ["unsupported", tr("单文件包请在本机 Pi 中管理。", "Manage single-file packages in local Pi.")],
+]);
+
+export function packageControls(state: Wire, actions: PanelActions) {
+  const title = tr("Pi 扩展包与资源", "Pi packages and resources");
+  if (!state.packageLocal) return section("packages", title, el("p", "small muted", tr(
+    "请从前台启动工作台，指定 Pi 目录并通过本机直连管理扩展包。",
+    "Start the workbench in the foreground with a Pi directory and connect directly from this machine.")));
+  const body = el("fieldset", "stack stack--tight");
+  const panel = section("packages", title, body);
+  const area = el("div", "provider-list stack stack--tight");
+  const status = el("p", "small break");
+  status.setAttribute("role", "status");
+  const count = el("p", "small muted");
+  const search = el("input");
+  search.type = "search";
+  search.name = "package-search";
+  search.placeholder = tr("按来源或路径搜索", "Search by source or path");
+  search.setAttribute("aria-label", search.placeholder);
+  const kind = el("select");
+  kind.append(option(tr("全部资源", "All resources"), ""));
+  for (const [key, name] of labels) kind.append(option(name, key));
+  const reload = button(tr("刷新包清单", "Refresh packages"), () => void load());
+  const intro = tr("仅管理 Pi 个人设置。保存不重载当前会话，项目配置仍可覆盖。安装、卸载或更新请使用本机 Pi。",
+    "Personal Pi settings only. Saving leaves the current session running. Projects can override these defaults. Install, remove or update in local Pi.");
+  body.append(el("p", "small muted", intro), reload, search, field(tr("类型", "Type"), kind), count, status, area);
+  let groups: Wire[] = [], revision = "", loaded = false;
+  const partial = el("p", "small muted");
+  body.append(partial);
+
+  function render() {
+    area.replaceChildren();
+    const query = search.value.trim().toLowerCase();
+    let total = 0, enabled = 0;
+    for (const group of groups) {
+      const source = group.kind === "builtin" ? tr("Pi 内置", "Built into Pi")
+        : group.kind === "profile" ? tr("个人目录", "Personal directory") : str(group.source);
+      const name = source + (group.version ? " · " + str(group.version) : "");
+      const match = name.toLowerCase().includes(query);
+      const resources = list(group.resources).map(object).filter(row =>
+        (!kind.value || row.kind === kind.value) && (match || str(row.path).toLowerCase().includes(query)));
+      if (!resources.length && (!match || kind.value || group.kind === "profile")) continue;
+      const heading = el("h4", "small break", name + (group.filtered ? tr(" · 有过滤规则", " · Filtered") : ""));
+      area.append(heading);
+      const issue = issues.get(str(group.status));
+      if (issue) area.append(el("p", "small muted", issue));
+      else if (!resources.length) area.append(el("p", "small muted", tr("未发现可管理的资源。", "No manageable resources found.")));
+      for (const row of resources) {
+        total++;
+        if (row.enabled) enabled++;
+        const path = str(row.path);
+        const toggle = button(row.enabled ? tr("停用", "Disable") : tr("启用", "Enable"), () => {
+          const question = row.enabled ? tr("停用此资源？", "Disable this resource?") : tr("启用此资源？", "Enable this resource?");
+          const caution = tr("将修改个人 Pi 设置，影响新会话及下次重载。扩展可以执行本机代码，请仅启用可信资源。",
+            "Changes personal Pi settings for new sessions and the next reload. Extensions can run local code. Only enable trusted resources.");
+          if (window.confirm([question, name, path, caution].join("\n"))) void load(row);
+        }, "button--quiet small");
+        toggle.disabled = row.editable !== true;
+        toggle.dataset.packageResource = path;
+        toggle.setAttribute("aria-label", toggle.textContent + " " + name + " " + path);
+        const line = el("div", "row small");
+        line.append(el("span", "break", labels.get(str(row.kind)) + " · " +
+          (row.enabled ? tr("已启用", "Enabled") : tr("已停用", "Disabled"))), toggle);
+        area.append(el("p", "small break", path), line);
+      }
+    }
+    count.textContent = tr("已启用 ", "Enabled ") + enabled + " / " + total;
+    if (!area.childElementCount) area.append(el("p", "small muted", tr("没有匹配项。", "No matching items.")));
+  }
+
+  async function load(change?: Wire) {
+    if (body.disabled || !panel.isConnected) return;
+    panel.dataset.editing = "";
+    body.disabled = true;
+    status.classList.remove("error");
+    notice(status, change ? tr("正在保存…", "Saving…") : tr("正在核对本机包…", "Checking installed packages…"));
+    try {
+      const data = await actions.request(change
+        ? { action: "packageSet", revision, id: change.id, enabled: !change.enabled, confirmed: true }
+        : { action: "packagesRead" });
+      if (!panel.isConnected) return;
+      groups = list(data.groups).map(object);
+      revision = str(data.revision);
+      loaded = true;
+      render();
+      notice(partial, data.partial ? tr("已跳过目录外、链接或无法核验的内容。", "Skipped external, linked or unverifiable content.") : "");
+      notice(status, change ? tr("已保存。新会话或手动重载后生效。", "Saved. Applies to new sessions or after a manual reload.") : "");
+    } catch (error) {
+      revision = "";
+      area.replaceChildren();
+      groups = [];
+      notice(count);
+      notice(partial);
+      status.classList.add("error");
+      const code = error instanceof RequestError && error.code;
+      notice(status, code === "package_conflict"
+        ? tr("资源已变化或规则会影响其他资源，请刷新后核对。", "Resources changed or this rule affects other resources. Refresh and review.")
+        : code === "session_busy" || code === "scope_busy"
+        ? tr("请等当前操作结束后刷新。", "Wait for the current operation to finish, then refresh.")
+        : tr("无法核验本机包。请检查官方 npm 版 Pi 1.8.0、Node.js 和个人设置权限，再刷新核对。",
+          "Cannot verify packages. Check the official Pi 1.8.0 npm installation, Node.js and personal settings permissions, then refresh."));
+    } finally {
+      body.disabled = false;
+      if (!panel.open) delete panel.dataset.editing;
+    }
+  }
+  panel.addEventListener("toggle", () => {
+    if (panel.open && !loaded) void load();
+    if (!panel.open && !body.disabled) { loaded = false; delete panel.dataset.editing; }
+  });
+  search.addEventListener("input", render);
+  kind.addEventListener("change", render);
+  return panel;
+}

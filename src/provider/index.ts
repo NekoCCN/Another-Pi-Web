@@ -1,3 +1,4 @@
+import { PeerPlugins } from "../plugin-bridge.ts";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,7 +10,8 @@ import { claimPiJournal, type PiJournalLease } from "../../native/web-pi-history
 import { changed, journal } from "./journal.ts";
 import { PiSession } from "./session.ts";
 import { PiAccount } from "./account.ts";
-import { scopeControl } from "./controls.ts";
+import { mcpAuthControl, mcpView, scopeControl, trustView } from "./controls.ts";
+import { McpAuthorizations } from "./mcp-auth.ts";
 import { registeredModel } from "../model-options.ts";
 
 const unavailable = () => new WebError(503, "engine_unavailable", "找不到可用的 Pi，请检查 pi --version 和 ANOTHER_PI_WEB_BIN。");
@@ -22,6 +24,8 @@ export class Provider {
   readonly #stopping = new Set<Promise<void>>();
   readonly #profile: string;
   readonly #account: PiAccount;
+  readonly #mcpAuth: McpAuthorizations;
+  readonly #trust = new WeakMap<PiSession, { revision: string; expires: number; allow: string; deny: string }>();
   readonly env: NodeJS.ProcessEnv;
   #stopped = false;
 
@@ -31,6 +35,7 @@ export class Provider {
     this.#profile = resolve(env.PI_CODING_AGENT_DIR || join(env.HOME || env.USERPROFILE || homedir(), ".pi", "agent"));
     this.env = { ...env, PI_CODING_AGENT_DIR: this.#profile };
     this.#account = new PiAccount(command, this.env, this.#profile);
+    this.#mcpAuth = new McpAuthorizations(this.#account);
   }
 
   async #probe() {
@@ -54,9 +59,14 @@ export class Provider {
     const held = () => new WebError(409, "session_held", "这个 Pi 会话已在工作台中打开。");
     if (this.#opening.has(key) || (fields.sessionPath === undefined && fields.durableSessionId !== undefined &&
         [...this.#sessions.values()].some(session => session.source.id === fields.durableSessionId))) throw held();
+    const plugins = fields.peerPlugins instanceof PeerPlugins ? fields.peerPlugins : undefined;
     this.#opening.add(key);
     let lease: PiJournalLease | undefined;
     try {
+      if (plugins) {
+        if (fields.isChild || !fields.retain_on_disconnect || (fields.durableSessionId && fields.sessionPath)) throw changed();
+        await plugins.stage();
+      }
       const source = await journal(fields, this.#profile);
       if (this.#stopped) throw unavailable();
       if ([...this.#sessions.values()].some(s => s.source.path === source.path || s.source.id === source.id)) throw held();
@@ -75,7 +85,7 @@ export class Provider {
           this.onEvent({ type: "session_closed", sessionId: session.route, reason: "engine_disconnected" });
           void this.#stop(session);
         }
-      }, lease?.fd);
+      }, lease?.fd, plugins);
       if (lease) this.#leases.set(session.route, lease);
       lease = undefined;
       this.#sessions.set(session.route, session);
@@ -85,6 +95,7 @@ export class Provider {
         throw error;
       }
     } catch (error) {
+      await plugins?.close();
       if (error instanceof WebError) throw error;
       throw new WebError(409, "session_open_failed", "无法创建或打开 Pi 会话，请检查目录与日志权限。");
     } finally {
@@ -95,6 +106,7 @@ export class Provider {
 
   async #stop(session: PiSession) {
     this.#sessions.delete(session.route);
+    this.#mcpAuth.cancel(session);
     const stopped = session.stop();
     this.#stopping.add(stopped);
     try { await stopped; }
@@ -121,7 +133,7 @@ export class Provider {
       const { directLocal, ...body } = input;
       if (directLocal !== true || session.isChild || this.env.ANOTHER_PI_WEB_MANAGED_SERVICE === "1" ||
           this.env.ANOTHER_PI_WEB_SERVICE_STDIN === "1") {
-        throw new WebError(403, "scope_local_only", "请从前台启动的本机直连工作台管理 Pi 模型范围。");
+        throw new WebError(403, "scope_local_only", "请从前台启动的本机直连工作台管理 Pi 设置。");
       }
       const action = scopeControl.parse(body);
       if (action.action === "scopeSet") {
@@ -129,11 +141,41 @@ export class Provider {
         if (action.items.some(item => typeof item !== "number" && !registeredModel(models, item))) {
           throw new WebError(409, "scope_model_missing", "选择的模型已不可用，请刷新模型列表。");
         }
+      }
+      if (action.action === "scopeSet" || action.action === "packageSet" || action.action === "mcpSet" ||
+          action.action === "mcpLogin" || action.action === "mcpLoginSave" || action.action === "mcpLogout" ||
+          action.action === "mcpReconnect" || action.action === "trustSet") {
         const state = await session.request("get_state", {}, timeout);
         if (state.isStreaming || state.isCompacting || state.isBashRunning || state.pendingMessageCount ||
             array(state.pendingDialogs).length || !this.#sessions.has(session.route)) {
-          throw new WebError(409, "session_busy", "请等当前会话空闲后再修改 Pi 模型范围。");
+          throw new WebError(409, "session_busy", "请等当前会话空闲后再修改 Pi 设置。");
         }
+      }
+      const auth = mcpAuthControl.safeParse(action);
+      if (auth.success) return this.#mcpAuth.request(session, auth.data);
+      if (action.action === "trustRead" || action.action === "trustSet") {
+        const stale = () => new WebError(409, "trust_conflict", "当前目录或信任记录已变化，请刷新后重新核对。");
+        if (action.cwd !== session.source.cwd) throw stale();
+        if (action.action === "trustSet") {
+          const review = this.#trust.get(session);
+          if (!review || review.expires <= Date.now() || action.revision !== review.revision ||
+              action.receipt !== (action.trusted ? review.allow : review.deny)) throw stale();
+          this.#trust.delete(session);
+        }
+        const saved = trustView.parse(await this.#account.scope({ ...action, cwd: session.source.cwd }, timeout));
+        if (!this.#sessions.has(session.route)) throw changed();
+        const allow = crypto.randomUUID(), deny = crypto.randomUUID();
+        this.#trust.set(session, { allow, deny, revision: saved.revision, expires: Date.now() + 120_000 });
+        return { ...saved, allow, deny };
+      }
+      if (action.action === "mcpRead" || action.action === "mcpSet" || action.action === "mcpReconnect") {
+        const account = mcpView.parse(await this.#account.scope(action.action === "mcpReconnect" ? { action: "mcpRead" } : action, timeout));
+        if (!this.#sessions.has(session.route)) throw changed();
+        if (action.action === "mcpReconnect" && (action.revision !== account.revision || account.skipped ||
+            !account.servers.some(item => item.enabled && item.name === action.name))) {
+          throw new WebError(409, "mcp_conflict", "MCP 服务已更改或停用，请刷新后核对。");
+        }
+        return session.mcp(account, action.action === "mcpReconnect" ? action.name : undefined);
       }
       return this.#account.scope(action, timeout);
     }
@@ -152,7 +194,7 @@ export class Provider {
 
   async stop() {
     this.#stopped = true;
-    await Promise.allSettled([this.#account.stop(), ...[...this.#sessions.values()].map(session => this.#stop(session))]);
+    await Promise.allSettled([this.#account.stop(), this.#mcpAuth.stop(), ...[...this.#sessions.values()].map(session => this.#stop(session))]);
     await Promise.allSettled(this.#stopping);
   }
 }

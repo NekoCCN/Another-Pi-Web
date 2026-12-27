@@ -2581,3 +2581,30 @@ button.workspace-entry { color: var(--accent); }
 #account-body .button { max-inline-size: 100%; white-space: normal; }
 #account-body .account-device { font-size: 1.5rem; font-weight: 600; letter-spacing: .06em; user-select: all; }
 #cli-live-guide pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+
+.changelog-body article { max-block-size: 55dvh; overflow: auto; overscroll-behavior: contain; }
+#changelog-dialog, #plugin-bridge-dialog { inline-size: min(43rem, 100% - 2 * var(--s3)); }
+.bridge-filters > input { flex: 1 1 14rem; min-width: 0; }
+.bridge-filters > select { flex: 1 1 7rem; inline-size: auto; }
+.bridge-results { max-block-size: clamp(10rem, 45dvh, 31rem); overflow: auto; overscroll-behavior: contain; }
+.bridge-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s3) var(--s2);
+  border-block-start: var(--stroke) solid var(--line);
+}
+.bridge-row:has(input:checked) { background: var(--accent-tint); }
+.bridge-row > p { max-inline-size: 15rem; text-align: end; }
+.bridge-select { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s2); align-items: start; }
+.bridge-select > input { margin-block-start: var(--s1); }
+.bridge-select:has(input:enabled) { cursor: pointer; }
+.bridge-kind { padding: .12rem .42rem; background: var(--inset); border-radius: var(--r1); color: var(--accent); font-size: var(--caption); }
+.bridge-text { max-block-size: 40dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bridge-content > .stack > .button--quiet { justify-self: start; align-self: start; }
+@media (max-width: 32rem) {
+  .bridge-row { grid-template-columns: minmax(0, 1fr); }
+  .bridge-row > p { max-inline-size: none; text-align: start; }
+  .bridge-row > button { justify-self: start; margin-inline-start: var(--s6); }
+}

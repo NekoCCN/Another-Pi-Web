@@ -29,6 +29,8 @@ import { workspaceBrowser, workspacePaths, workspaceRemovalError } from "./works
 import { COMPOSER_FILE_BYTES, COMPOSER_FILE_LIMIT } from "../composer-attachments.ts";
 import { fileFormat, formatSize } from "./tool-attachment.ts";
 import { opensReadOnlyView, parseBuiltinInput, terminalCommandReason } from "./builtin-commands.ts";
+import { openChangelog } from "./pi-changelog.ts";
+import { openPluginBridge } from "./plugin-bridge.ts";
 import { panelCommands, terminalOnlyCommands } from "../command-ownership.ts";
 import type { BuiltinCommand } from "./builtin-commands.ts";
 import { commandCatalog, commandToken, inlineCommandCompletion, installedExtension } from "./command-completion.ts";
@@ -114,6 +116,7 @@ let providerTarget: string | undefined;
 const commandDialog = dialog("command-dialog");
 const returnedDialog = dialog("returned-dialog");
 const promptLibrary = dialog("prompt-library-dialog");
+const pluginDialog = dialog("plugin-bridge-dialog");
 const extensionPanel = createExtensionPanel(commandDialog);
 const sessionMode = mountSessionMode();
 const branchModal = dialog("branch-dialog");
@@ -781,6 +784,7 @@ function leaveCurrentView(): void {
   extensionPanel.reset();
   if (returnedDialog.open) returnedDialog.close();
   if (promptLibrary.open) promptLibrary.close();
+  if (pluginDialog.open) pluginDialog.close();
   if (commandDialog.open) commandDialog.close();
   if (branchModal.open && branchModal.dataset.sourceKind === "web") branchModal.close();
   const path = dialog("session-path-dialog");
@@ -947,6 +951,8 @@ async function bootstrap(reconcile = false): Promise<void> {
     nativeExtraManagement = data.extraManagement === true;
     nativeProvider = data.provider === "pi";
     btn("account-button").hidden = !nativeProvider;
+    btn("peer-plugins").hidden = !nativeProvider;
+    btn("pi-changelog").hidden = !nativeProvider;
     nativeContextComposition = data.nativeContextComposition === true;
     unprotected = data.unprotected === true;
     handoffSupport = object(data.handoff);
@@ -2475,6 +2481,21 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
       btn("account-button").click();
       return dialog("account-dialog").open;
     }
+    if (panel === "changelog") {
+      btn("pi-changelog").click();
+      return dialog("changelog-dialog").open;
+    }
+    if (panel === "closeTab") {
+      if (!confirm(tr("关闭当前会话？会话历史将保留，工作台仍会运行。", "Close this session? History is kept and the workbench stays running."))) return false;
+      if (current !== view || sessionTransitionPending(id)) return false;
+      await closeRailSession(id, true);
+      return !rail.has(id);
+    }
+    if (panel === "peerPlugins") {
+      btn("peer-plugins").click();
+      if (!pluginDialog.open) fail(tr("请先打开一个可用会话。", "Open a session first."));
+      return pluginDialog.open;
+    }
     if (panel === "appearance") {
       const preferences = box("workspace-preferences");
       if (!preferences.matches(":popover-open")) btn("preferences-button").click();
@@ -3953,10 +3974,30 @@ function listen(): void {
   const pathDialog = dialog("session-path-dialog");
   btn("returned-inputs").addEventListener("click", openReturnedInputs);
   returnedDialog.addEventListener("close", () => box("returned-list").replaceChildren());
-  for (const modal of [chooser, manager, commandDialog, promptLibrary, returnedDialog, pathDialog]) {
+  for (const modal of [chooser, manager, commandDialog, promptLibrary, dialog("changelog-dialog"), pluginDialog, returnedDialog, pathDialog]) {
     for (const close of modal.querySelectorAll("[data-close]")) close.addEventListener("click", () => modal.close());
   }
   for (const owner of [commandDialog, manager, inspector]) extensionPanel.bind(owner);
+  btn("pi-changelog").addEventListener("click", () => {
+    if (nativeProvider) openChangelog(api, dialog("changelog-dialog"));
+  });
+  btn("peer-plugins").addEventListener("click", () => {
+    const view = current;
+    if (!nativeProvider || !view || view.status !== "ready" || follow.active || sessionTransitionPending(view.session.id)) return;
+    openPluginBridge(api, pluginDialog, view.session, "Codex", text => {
+      const safe = /^[!/$]/u.test(text) ? " " + text : text;
+      if (current !== view || !appendToDraft(view.session.id, safe, false)) return false;
+      pluginDialog.close();
+      if (inspector.matches(":modal")) closeDetails(false);
+      prompt.focus();
+      return true;
+    }, session => {
+      remember(session);
+      if (view === current && !follow.active) openSession(session.id, true);
+    }, () => {
+      if (view === current && !follow.active) void runBuiltin(view, { name: "mcp" }, () => {});
+    });
+  });
   btn("prompt-library-button").addEventListener("click", () => {
     const view = current;
     if (!nativeExtraManagement || promptLibrary.open || !extraSession(view) || sessionTransitionPending(view.session.id)) return;

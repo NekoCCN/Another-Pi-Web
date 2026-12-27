@@ -1,4 +1,7 @@
-import { basename } from "node:path";
+import { createHash } from "node:crypto";
+import { lstat, open, realpath } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 
 const readOnly = new Set(["read", "grep", "find", "ls"]);
@@ -83,6 +86,117 @@ function addTools(pi) {
   return local;
 }
 
+async function saveReport(pi, ctx, request) {
+  const cli = await realpath(process.argv[1]);
+  const dist = dirname(dirname(cli));
+  const module = join(dist, "core", "bug-report.js");
+  const dir = dirname(request.path);
+  const file = await lstat(dir);
+  if (cli !== join(dist, "bundle", "cli.js") || basename(dirname(dist)) !== "pi-coding-agent" ||
+      basename(dirname(dirname(dist))) !== "@earendil-works" || await realpath(module) !== module ||
+      basename(request.path) !== "feedback.zip" || !/^web-report-[A-Za-z0-9]+$/.test(basename(dir)) ||
+      await realpath(dir) !== dir || !file.isDirectory() ||
+      (process.platform !== "win32" && (file.uid !== process.getuid() || (file.mode & 0o077)))) throw new Error("report_path");
+  const report = await import(pathToFileURL(module).href);
+  const manager = ctx.sessionManager;
+  const branch = manager.getBranch();
+  const metadata = report.collectBugReportMetadata({
+    hint: request.reason, sessionId: manager.getSessionId(), cwd: ctx.cwd,
+    includeSession: request.includeDetails, includeSummary: false,
+    messageCount: branch.filter(row => row.type === "message").length, thinkingLevel: pi.getThinkingLevel(),
+    extensions: [], extensionErrors: [], globalSettings: {}, projectSettings: {},
+  });
+  if (ctx.model) metadata.model = { provider: ctx.model.provider, id: ctx.model.id };
+  // Native failures can contain raw provider responses. Keep only their metadata.
+  const diagnostics = report.collectBugReportDiagnostics(manager);
+  diagnostics.assistant = diagnostics.assistant.map(({ entryId, timestamp, provider, model, api, stopReason }) =>
+    ({ entryId, timestamp, provider, model, api, stopReason, diagnostics: [] }));
+  let sessionJsonl;
+  if (request.includeDetails) {
+    let size = 0;
+    sessionJsonl = [manager.getHeader(), ...branch].map(row => {
+      const text = JSON.stringify(row) + "\n";
+      size += Buffer.byteLength(text);
+      if (size > 8 * 1024 * 1024) throw new Error("report_too_large");
+      return text;
+    }).join("");
+  }
+  await (await open(request.path, "wx", 0o600)).close();
+  await report.writeBugReportArchive({ metadata, diagnostics, sessionJsonl }, request.path);
+  return { saved: true };
+}
+
+// Credentials stay in Pi. The browser never supplies an address, auth header, URL path or launch flags.
+async function llamaRouter(ctx, request) {
+  let submitted = false;
+  try {
+    const auth = await ctx.modelRegistry.getProviderAuth("llama.cpp");
+    const address = auth?.env?.LLAMA_BASE_URL || auth?.auth?.baseUrl;
+    if (!address) return { status: "unconfigured" };
+    const url = new URL(address);
+    if (!["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+        !/^\/(?:v1\/?)?$/u.test(url.pathname) || url.username || url.password || url.search || url.hash) return { status: "local" };
+    if (url.hostname === "localhost") url.hostname = "127.0.0.1";
+    const signal = AbortSignal.timeout(18_000);
+    async function send(path, model) {
+      const headers = new Headers({ Accept: "application/json" });
+      if (auth.auth.apiKey) headers.set("Authorization", "Bearer " + auth.auth.apiKey);
+      const options = { signal, headers, redirect: "error" };
+      if (model) {
+        headers.set("Content-Type", "application/json");
+        Object.assign(options, { method: "POST", body: JSON.stringify({ model }) });
+        submitted = true;
+      }
+      const response = await fetch(url.origin + path, options);
+      if (!response.ok || model) {
+        await response.body?.cancel();
+        if (!response.ok) throw new Error();
+        return;
+      }
+      const chunks = [];
+      let bytes = 0;
+      for await (const chunk of response.body) {
+        if ((bytes += chunk.byteLength) > 2 * 1024 * 1024) throw new Error();
+        chunks.push(chunk);
+      }
+      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    }
+    async function read() {
+      const { data } = await send("/models");
+      if (!Array.isArray(data) || data.length > 512) throw new Error();
+      const ids = new Set();
+      const models = data.map(({ id, status, context_length, meta }) => {
+        if (typeof id !== "string" || !id.length || id.length > 200 || ids.has(id) || /[\p{Cc}\p{Cf}]/u.test(id) ||
+            !["unloaded", "loading", "loaded", "downloading", "sleeping", "incomplete", "unloading"].includes(status.value)) throw new Error();
+        ids.add(id);
+        const context = meta?.n_ctx ?? context_length;
+        return { id, state: status.value, failed: status.failed === true,
+          ...(Number.isSafeInteger(context) && context > 0 && { context }),
+          ...(Number.isSafeInteger(meta?.size) && meta.size > 0 && { bytes: meta.size }) };
+      });
+      const revision = createHash("sha256").update(JSON.stringify([url.origin, models])).digest("hex");
+      return { status: "ready", origin: url.origin, revision, models };
+    }
+    const view = await read();
+    if (request.operation === "list") return view;
+    if (view.revision !== request.revision || request.confirmed !== true) return { status: "changed" };
+    if (request.operation === "sync") {
+      const result = await ctx.modelRegistry.refresh({ providers: ["llama.cpp"], allowNetwork: true, signal });
+      if (result.aborted || result.errors.has("llama.cpp")) return { status: "unconfirmed" };
+      return { ...view, synced: true };
+    }
+    const row = view.models.find(item => item.id === request.model);
+    if (request.operation === "download" && (!row || row.state === "incomplete") &&
+        /^[a-z0-9][a-z0-9_-]{0,95}\/[a-z0-9][\w.-]{0,95}(?::[a-z0-9][\w.-]{0,31})?$/iu.test(request.model) &&
+        !request.model.includes("..")) await send("/models", request.model);
+    else if (request.operation === "load" && row?.state === "unloaded") await send("/models/load", row.id);
+    else if (request.operation === "unload" && ["loaded", "sleeping", "loading", "downloading"].includes(row?.state)) {
+      await send("/models/unload", row.id);
+    } else return { status: "changed" };
+    return { ...await read(), submitted: true };
+  } catch { return { status: submitted ? "unconfirmed" : "unavailable" }; }
+}
+
 export default function webPi(pi) {
   const channel = process.env.ANOTHER_PI_WEB_CHANNEL;
   if (!/^apw-[a-f0-9]{32}$/u.test(channel ?? "")) return;
@@ -92,6 +206,11 @@ export default function webPi(pi) {
   let standard;
   let customTools;
   const child = process.env.ANOTHER_PI_WEB_CHILD === "1";
+  if (!child && process.env.ANOTHER_PI_WEB_PEER_MCP) {
+    for (const [name, config] of Object.entries(JSON.parse(process.env.ANOTHER_PI_WEB_PEER_MCP))) {
+      if (/^codex_[a-z0-9_]+$/u.test(name)) pi.registerMcpServer(name, { url: config.url });
+    }
+  }
   let inherited;
   let localTools = new Set();
   const toolSource = tool => tool?.sourceInfo?.path && JSON.stringify([tool.sourceInfo.path, tool.exposure]);
@@ -205,6 +324,8 @@ export default function webPi(pi) {
             source: level !== desired ? "clamped" : selected ? "model-default" : settings.defaultThinkingLevel ? "global" : "session" });
         }
         if (!ctx.isIdle() || ctx.hasPendingMessages()) return reply({ error: "streaming" });
+        if (request.type === "report" && !child) return reply(await saveReport(pi, ctx, request));
+        if (request.type === "llama" && !child) return reply(await llamaRouter(ctx, request));
         if (request.type === "inherit_permissions") {
           const access = request.permissions;
           if (!child || inherited || typeof access.trusted !== "boolean" || access.trusted !== ctx.isProjectTrusted() ||

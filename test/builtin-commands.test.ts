@@ -14,9 +14,15 @@ describe("builtin command allowlist", () => {
     expect(parseBuiltinInput("/rules ../AGENTS.md").kind).toBe("malformed");
   });
 
-  test.each(["/theme", "/keybindings", "/mcp"])("%s opens a Web control without accepting terminal options", text => {
+  test.each(["/share", "/debug", "/bug", "/packages", "/plugins", "/config", "/trust", "/plugin-bridge", "/llama", "/codex-plugins", "/history-check", "/export", "/import", "/changelog", "/theme", "/keybindings", "/mcp"])("%s opens a Web control without accepting terminal options", text => {
     expect(opensReadOnlyView(text)).toBe(true);
     expect(parseBuiltinInput(text + " set").kind).toBe("malformed");
+  });
+
+  test.each(["/quit", "/exit"])("%s requires an idle tab and does not accept arguments", text => {
+    expect(parseBuiltinInput(text).kind).toBe("builtin");
+    expect(opensReadOnlyView(text)).toBe(false);
+    expect(parseBuiltinInput(text + " now").kind).toBe("malformed");
   });
 
   test("every picker entry invokes its own parse path", () => {
@@ -196,12 +202,6 @@ describe("known TUI-only commands never reach the model", () => {
   test.each([
     ["/reasoning off"],
     ["/efforts high"],
-    ["/trust"],
-    ["/quit"],
-    ["/exit"],
-    ["/share"],
-    ["/changelog"],
-    ["/debug"],
     ["/hotreload"],
   ])("%s is reported as unsupported in the browser", (text) => {
     const parsed = parseBuiltinInput(text);
@@ -209,9 +209,9 @@ describe("known TUI-only commands never reach the model", () => {
   });
 
   test("unsupported form carries the name for the UI report", () => {
-    expect(parseBuiltinInput("/quit")).toEqual({
+    expect(parseBuiltinInput("/hotreload")).toEqual({
       kind: "tui-only",
-      name: "quit",
+      name: "hotreload",
     });
   });
 });
@@ -230,7 +230,7 @@ describe("malformed builtin attempts never fall through", () => {
     ["control code is rejected", "/rename \u0001"],
     ["control glued to a builtin head is refused", "/model\u0000"],
     ["vertical tab glued to a builtin head is refused", "/copy\u000b"],
-    ["control glued to a TUI-only head is refused", "/quit\u0000"],
+    ["control glued to a TUI-only head is refused", "/hotreload\u0000"],
     ["persistence flag is rejected", "/model --default"],
     ["extra arguments are rejected", "/copy all"],
   ])("%s", (_label, text) => {

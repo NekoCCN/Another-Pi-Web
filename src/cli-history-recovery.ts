@@ -32,7 +32,7 @@ export function historyRecoverySupported(): boolean {
 }
 
 type Status = "restored" | "conflict" | "stale" | "unsafe" | "in_use" | "unverified" | "unsupported" | "failed" | "outcome_unknown";
-type Reserve = (row: ScopedSummary, publish: () => Status) => Promise<Status>;
+export type ReserveHistoryCopy = (row: ScopedSummary, publish: () => Status) => Promise<Status>;
 type Catalog = { expires: number; rows: RemovedJournal[]; truncated: boolean;
   cursors: Map<string, number>; issued: Map<string, RemovedJournal>; identifiers: Map<RemovedJournal, string> };
 const descriptor = (fd: number) => "/proc/self/fd/" + fd;
@@ -58,7 +58,7 @@ function unchanged(row: RemovedJournal, bucket: FileHandle, source: FileHandle) 
     realpathSync(descriptor(source.fd)) === row.journal.path;
 }
 
-function importedHolder(row: RemovedJournal): boolean {
+function importedHolder(row: Pick<RemovedJournal, "bucket" | "nativeSessionId">): boolean {
   const dir = join(row.bucket, "session-holders");
   const folders = stat(dir);
   if (!folders) return false;
@@ -91,14 +91,19 @@ async function copyJournal(source: FileHandle, output: FileHandle, size: number,
   return !signal.aborted;
 }
 
+export function openHistoryCopy(bucket: FileHandle) {
+  return open(descriptor(bucket.fd) + "/.", O_TMPFILE | constants.O_RDWR, 0o600);
+}
+
 /** Publish an anonymous copy, never the backup inode. linkat is the single
  * no-replace operation. Before that point disconnects leave no named file.
  * After publication we never unlink an entry to try to roll back a race. */
-function publish(row: RemovedJournal, bucket: FileHandle, source: FileHandle, output: FileHandle,
-  inventory: DeletionInventory, leases: PiJournalLease[], signal: AbortSignal): Status {
-  const target = destination(row);
+export function publishHistoryCopy(row: Pick<RemovedJournal, "bucket" | "nativeSessionId" | "size">,
+  target: string, bucket: FileHandle, output: FileHandle, inventory: DeletionInventory,
+  unchanged: () => boolean, signal: AbortSignal): Status {
+  if (dirname(target) !== inventory.bucket || row.bucket !== inventory.bucket || !target.endsWith(".jsonl")) return "unsafe";
   const pinnedTarget = join(descriptor(bucket.fd), basename(target));
-  const valid = () => trustedHistoryBucket(inventory) && unchanged(row, bucket, source) && leases.every(lease => lease.valid());
+  const valid = () => trustedHistoryBucket(inventory) && unchanged();
   if (!library || signal.aborted || !valid()) return "stale";
   if (inventory.journalCounts.has(row.nativeSessionId) || stat(pinnedTarget)) return "conflict";
   if (importedHolder(row)) return "in_use";
@@ -160,7 +165,7 @@ export class HistoryRecovery {
     return { sessions, nextCursor, truncated: catalog.truncated };
   }
 
-  async restore(key: string, signal: AbortSignal, reserve: Reserve): Promise<Status> {
+  async restore(key: string, signal: AbortSignal, reserve: ReserveHistoryCopy): Promise<Status> {
     const catalog = this.#catalogs.find(item => item.issued.has(key));
     const row = catalog?.issued.get(key);
     if (!catalog || !row || catalog.expires <= Date.now()) return "stale";
@@ -181,7 +186,7 @@ export class HistoryRecovery {
         leases.push(claim);
       }
       if (stat(target)) return "conflict";
-      await using output = await open(descriptor(bucket.fd) + "/.", O_TMPFILE | constants.O_RDWR, 0o600);
+      await using output = await openHistoryCopy(bucket);
       if (!await copyJournal(source, output, row.size, signal)) return "unverified";
       const inventory = await this.history.deletionInventory(row.cwd);
       if (typeof inventory === "string") return inventory;
@@ -190,7 +195,8 @@ export class HistoryRecovery {
       if (inventory.journalCounts.has(row.nativeSessionId)) return "conflict";
       const selected = { id: key, name: "", cwd: row.cwd, updatedAt: row.updatedAt, workspaceKey: row.workspaceKey,
         nativeSessionId: row.nativeSessionId, journal: { ...row.journal, path: target, bucketKey: row.bucketKey } };
-      return await reserve(selected, () => publish(row, bucket, source, output, inventory, leases, signal));
+      return await reserve(selected, () => publishHistoryCopy(row, target, bucket, output, inventory,
+        () => Boolean(unchanged(row, bucket, source)) && leases.every(lease => lease.valid()), signal));
     } catch (error) {
       if (hasFsCode(error)) {
         if (error.code === "ENOENT") return "stale";

@@ -5,10 +5,12 @@ import { fileURLToPath } from "node:url";
 import { z, ZodError } from "zod";
 import { CliHistory, historyQuarantineSupported, quarantineCliHistory, sessionDirName } from "./cli-history.ts";
 import type { HistoryDeleteStatus, ScopedSummary } from "./cli-history.ts";
-import { HistoryRecovery, historyRecoverySupported, restoreInput } from "./cli-history-recovery.ts";
+import { HistoryRecovery, historyRecoverySupported, restoreInput, type ReserveHistoryCopy } from "./cli-history-recovery.ts";
 import { COMPOSER_FILE_BYTES } from "./composer-attachments.ts";
 import { accountControl } from "./provider/account.ts";
 import { providerControl, providerSettings, scopeControl } from "./provider/controls.ts";
+import { JournalImports } from "./provider/journal-import.ts";
+import { MAX_JOURNAL_BYTES, tooLarge as journalTooLarge } from "./provider/jsonl.ts";
 import { Engine } from "./engine.ts";
 import type { EngineStatus } from "./engine.ts";
 import { modelTarget } from "./model-options.ts";
@@ -35,6 +37,9 @@ import { MAX_WORKSPACE_UPLOAD_BYTES, WorkspaceAccess, workspacePlatform } from "
 import { sameDirectoryIdentity } from "./cli-history-identity.ts";
 import { fileQuery, workspaceFiles } from "./workspace-files.ts";
 import { downloadWorkspaceFile } from "./workspace-download.ts";
+import { piChangelog } from "./pi-changelog.ts";
+import { gistAction, GistPublisher } from "./share-gist.ts";
+import { pluginBridge, pluginInput } from "./plugin-bridge.ts";
 import { WorkbenchState, workbenchMutation } from "./workbench-state.ts";
 import { WEB_ACP_BYTES, webAcpRequest } from "./web-acp.ts";
 import { WEB_EXTRA_BYTES, webExtraRequest } from "./web-extra-management.ts";
@@ -340,6 +345,18 @@ export async function startApp(settings: AppSettings) {
       } }),
       ...(cliProfileDir === undefined ? {} : { profileDir: cliProfileDir }) });
   try { await sessions.load(); } catch (error) { await bridge?.stop(); linkService?.stop(); throw error; }
+  const reserveHistoryCopy: ReserveHistoryCopy = async (row, publish) => {
+    const [web, terminal] = await Promise.all([sessions.cliHistoryOwners(), terminals.historyOwnersDetailed()]);
+    if (!web || !terminal.owners) return "unverified";
+    if ([...web, ...terminal.owners].some(owner =>
+      owner.nativeId === row.nativeSessionId || owner.path === row.journal?.path)) return "in_use";
+    return sessions.writeCliHistory(row, publish);
+  };
+  const imports = settings.nativeProvider && cliProfileDir
+    ? new JournalImports(cliProfileDir, workspaces, history, sessions, reserveHistoryCopy) : undefined;
+  const gists = new GistPublisher();
+  const managed = [engineEnv, settings.webEnv].some(env =>
+    env?.ANOTHER_PI_WEB_MANAGED_SERVICE === "1" || env?.ANOTHER_PI_WEB_SERVICE_STDIN === "1");
   const workbenchState = new WorkbenchState(settings.dataDir);
   // Folders persist like opened sessions: every workspace root is stored
   // with its directory identity and restored on the next start. A folder
@@ -497,13 +514,7 @@ export async function startApp(settings: AppSettings) {
         if (removingHistory) throw new WebError(409, "history_delete_busy", "正在处理其他会话记录，请稍后重试。");
         removingHistory = true;
         try {
-          const status = await recovery.restore(id, request.signal, async (row, publish) => {
-            const [web, terminal] = await Promise.all([sessions.cliHistoryOwners(), terminals.historyOwnersDetailed()]);
-            if (!web || !terminal.owners || request.signal.aborted) return "unverified";
-            if ([...web, ...terminal.owners].some(owner =>
-              owner.nativeId === row.nativeSessionId || owner.path === row.journal?.path)) return "in_use";
-            return sessions.writeCliHistory(row, publish);
-          });
+          const status = await recovery.restore(id, request.signal, reserveHistoryCopy);
           return json({ status });
         } finally { removingHistory = false; }
       }
@@ -591,6 +602,9 @@ export async function startApp(settings: AppSettings) {
         if (overviewTranscript?.[1]) {
           const id = overviewId.parse(overviewTranscript[1]);
           return json(await (overviewTranscript[2] ? overview.transcriptContent(id, searchParams) : overview.transcript(id, searchParams)));
+        }
+        if (settings.nativeProvider && pathname === "/api/pi-changelog") {
+          return json(await piChangelog(settings.engineCommand, engineEnv, searchParams));
         }
         if (pathname === "/api/workbench-state") return json(workbenchState.snapshot());
         if (pathname === "/api/cli-follow") {
@@ -701,6 +715,18 @@ export async function startApp(settings: AppSettings) {
           return new Response(stream, { headers: { ...headers, Connection: "close",
             "Content-Type": "text/event-stream; charset=utf-8", "X-Accel-Buffering": "no" } });
         }
+      } else if (settings.nativeProvider && pathname === "/api/plugin-bridge") {
+        if (!localRequest || managed) {
+          throw new WebError(403, "plugin_local_only", "跨平台插件仅限本机直连独立工作台。");
+        }
+        if (searchParams.size) throw new WebError(400, "invalid_request", "不支持查询参数。");
+        const input = pluginInput.parse(await payload(request, 4096));
+        listener?.timeout(request, 90);
+        const result = await pluginBridge(engineEnv, input, AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]),
+          id => sessions.downloadWorkspace(id), (cwd, plugins) => sessions.create(cwd, undefined, plugins), cliProfileDir);
+        const reply = json(result, input.action === "start" ? 201 : 200);
+        reply.headers.set("Cache-Control", "no-store");
+        return reply;
       } else if (pathname === "/api/workbench-state") {
         workbenchState.mutate(workbenchMutation.parse(await payload(request, 64 * 1024)));
         fanout({ type: "workbench-state-changed" });
@@ -958,7 +984,7 @@ export async function startApp(settings: AppSettings) {
         }
         return await downloadWorkspaceFile(workspace, paths[0], request.headers);
       }
-      const route = /^\/api\/sessions\/([a-z0-9-]+)(?:\/(options|model-preview|details|queue|tree|branch-runtime|instructions|capabilities|activity|native-runtime|todo-history|workbench-status|actions|acp|extra|files|provider|provider-settings|provider-actions|branch-options|branches|handoff|last-assistant|transcript(?:\/content)?))?$/i.exec(pathname);
+      const route = /^\/api\/sessions\/([a-z0-9-]+)(?:\/(options|model-preview|details|queue|tree|branch-runtime|instructions|capabilities|activity|native-runtime|todo-history|workbench-status|actions|acp|extra|files|provider|provider-settings|provider-actions|provider-journal|branch-options|branches|handoff|last-assistant|transcript(?:\/content)?))?$/i.exec(pathname);
       if (route) {
         const id = sessionKey.parse(route[1]);
         if (settings.nativeProvider && request.method === "POST" && route[2] === "files") {
@@ -973,16 +999,58 @@ export async function startApp(settings: AppSettings) {
           listener?.timeout(request, 65);
           const project = (result: WireObject) => json(localRequest || !("shell" in result) ? result
             : { ...result, shell: { enabled: false, available: false } });
-          if (request.method === "GET" && route[2] === "provider") return project(await sessions.provider(id, "provider_options"));
+          const journalImport = !localRequest ? "local" : managed ? "managed" : !imports ? "profile"
+            : !historyRecoverySupported() ? "platform" : "ok";
+          if (request.method === "GET" && route[2] === "provider") {
+            return project({ ...await sessions.provider(id, "provider_options"), journalLocal: localRequest, journalImport, localNative: localRequest && !managed,
+              packageLocal: localRequest && !managed && Boolean(cliProfileDir) });
+          }
           if (request.method !== "POST" || route[2] === "provider") throw new WebError(405, "method_refused", "此 HTTP 方法不可用。");
+          if (route[2] === "provider-journal") {
+            if (journalImport === "local" || journalImport === "managed") {
+              throw new WebError(403, "journal_local_only", "请从前台启动的本机直连工作台导入日志。");
+            }
+            if (!imports || journalImport !== "ok") throw new WebError(501, "journal_unsupported", "需要可核验的 Pi 历史目录和支持安全创建副本的本机平台。");
+            if (request.headers.get("content-type") === "application/x-ndjson") return json(await imports.preview(id, request));
+            const decision = await payload(request, 1024);
+            if (removingHistory) throw new WebError(409, "history_delete_busy", "正在处理其他会话记录，请稍后重试。");
+            removingHistory = true;
+            try { return json(await imports.decide(id, decision, request.signal)); }
+            finally { removingHistory = false; }
+          }
           const input = await payload(request, MAX_JSON_BYTES);
           if (route[2] === "provider-settings") return project(await sessions.provider(id, "provider_configure", providerSettings.parse(input)));
-          const action = providerControl.or(scopeControl).parse(input);
-          if (action.action === "scopeRead" || action.action === "scopeSet") {
-            if (!localRequest || settings.webEnv?.ANOTHER_PI_WEB_SERVICE_STDIN === "1") {
-              throw new WebError(403, "scope_local_only", "请从前台启动的本机直连工作台管理 Pi 模型范围。");
+          const action = providerControl.or(scopeControl).or(gistAction).parse(input);
+          if (action.action === "gistReview" || action.action === "gistPublish") {
+            if (!localRequest || managed) throw new WebError(403, "local_only", "仅支持前台启动的本机直连工作台。");
+            const data = await gists.run(id, action, engineEnv, request.signal, () => sessions.downloadWorkspace(id));
+            return Response.json(data, { headers: { ...headers, "Cache-Control": "no-store" } });
+          }
+          if ((action.action === "report" || action.action === "llama") && (!localRequest || managed)) {
+            throw new WebError(403, "local_only", "仅支持前台启动的本机直连工作台。");
+          }
+          if (action.action === "report") {
+            const result = await sessions.provider(id, "provider_action", action);
+            return Response.json({ archive: result.archive }, { headers: { ...headers, "Cache-Control": "no-store" } });
+          }
+          if (action.action === "exportJsonl") {
+            if (!localRequest) throw new WebError(403, "journal_local_only", "请从本机直连工作台下载原始 Pi 日志。");
+            const result = await sessions.provider(id, "provider_action", action);
+            const response = jsonWithin(result, 2 * MAX_JOURNAL_BYTES + 65_536);
+            if (!response) throw journalTooLarge();
+            response.headers.set("Cache-Control", "no-store");
+            return response;
+          }
+          if (action.action.startsWith("mcp") ||
+              action.action === "trustRead" || action.action === "trustSet" ||
+              action.action === "scopeRead" || action.action === "scopeSet" ||
+              action.action === "packagesRead" || action.action === "packageSet") {
+            if (!localRequest || managed || !cliProfileDir) {
+              throw new WebError(403, "scope_local_only", "请从前台启动的本机直连工作台管理 Pi 设置。");
             }
-            return json(await sessions.provider(id, "provider_scope", { ...action, directLocal: true }));
+            const response = json(await sessions.provider(id, "provider_scope", { ...action, directLocal: true }));
+            response.headers.set("Cache-Control", "no-store");
+            return response;
           }
           if ((action.action === "bash" || action.action === "abortBash") && !localRequest) {
             throw new WebError(403, "shell_local_only", "仅支持本机直连的同源命令请求。");
@@ -1126,6 +1194,7 @@ export async function startApp(settings: AppSettings) {
     stop() {
       closing ??= (async () => {
         clearInterval(heartbeat);
+        imports?.close();
         terminals.stop();
         sessions.stop();
         overview.stop();

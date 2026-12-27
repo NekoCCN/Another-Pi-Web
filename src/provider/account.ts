@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { accountProviders, challenge, supportsLogin } from "../../native/web-pi-account.mjs";
 import { WebError, type WireObject } from "../protocol.ts";
-import { scopeView, type ScopeControl, type ScopeView } from "./controls.ts";
+import { mcpView, packageView, scopeView, trustView, type ScopeControl, type ScopeView } from "./controls.ts";
 
 const provider = z.string().max(32).refine(id => Object.hasOwn(accountProviders, id));
 const flowId = z.uuidv4();
@@ -153,7 +153,7 @@ export class PiAccount {
     if (this.#task) throw new WebError(409, "scope_busy", "请等待本机 Pi 配置操作结束。");
     let launched;
     try { if (!this.#stopped) launched = this.launch(); } catch { /* Do not expose installation paths. */ }
-    if (!launched) throw new WebError(503, "scope_unsupported", "请使用官方 npm 版 Pi 1.8.0 管理模型范围。");
+    if (!launched) throw new WebError(503, "scope_unsupported", "请使用官方 npm 版 Pi 1.8.0 管理本机设置。");
     return this.#run(input, launched, undefined, timeout);
   }
 
@@ -161,7 +161,10 @@ export class PiAccount {
   #run(input: ScopeControl, launched: NonNullable<ReturnType<Launch>>, signal: undefined, timeout: number): Promise<ScopeView>;
   #run(input: Operation | ScopeControl, { child, binary }: NonNullable<ReturnType<Launch>>, signal: AbortSignal | undefined,
     timeout: number): Promise<AccountView | ScopeView> {
-    const scope = input.action === "scopeRead" || input.action === "scopeSet";
+    const packages = input.action === "packagesRead" || input.action === "packageSet";
+    const mcp = input.action === "mcpRead" || input.action === "mcpSet";
+    const trust = input.action === "trustRead" || input.action === "trustSet";
+    const scope = packages || mcp || trust || input.action === "scopeRead" || input.action === "scopeSet";
     const answer = Promise.withResolvers<AccountView | ScopeView>();
     const done = Promise.withResolvers<void>();
     this.#children.add(done.promise);
@@ -201,6 +204,16 @@ export class PiAccount {
         }
         if (scope) {
           if (saved) answer.resolve(saved);
+          else if (trust) answer.reject(result === "conflict"
+            ? new WebError(409, "trust_conflict", "项目或信任设置已变化，请刷新后核对。")
+            : new WebError(503, "trust_unavailable", "无法核验 Pi 信任记录或当前目录，请在本机 Pi 中检查设置。"));
+          else if (mcp) answer.reject(result === "conflict"
+            ? new WebError(409, "mcp_conflict", "MCP 设置已改变，或包含无法核验的服务。请刷新后核对。")
+            : new WebError(503, "mcp_unavailable", "无法核验个人 mcp.json，请检查官方 npm 版 Pi 1.8.0、配置和权限。"));
+          else if (packages) answer.reject(result === "conflict"
+            ? new WebError(409, "package_conflict", "资源或设置已改变，或规则会影响其他资源。请重新读取。")
+            : result === "unsupported" ? new WebError(503, "scope_unsupported", "需要官方 npm 版 Pi 1.8.0。")
+            : new WebError(503, "package_unavailable", "无法核验 Pi 扩展包，请检查本机安装、配置及目录权限。"));
           else answer.reject(result === "conflict"
             ? new WebError(409, "scope_conflict", "Pi 设置已改变，请重新读取后再保存。")
             : new WebError(503, "scope_unavailable", "无法确认 Pi 的模型范围，请检查本机安装、配置与权限。"));
@@ -268,14 +281,17 @@ export class PiAccount {
           const row = JSON.parse(line);
           if (scope) {
             if (row.type === "conflict") return job.finish("conflict");
-            return job.finish("success", scopeView.parse(row));
+            if (row.type === "unsupported") return job.finish("unsupported");
+            const schema = packages ? packageView : mcp ? mcpView : trust ? trustView : scopeView;
+            return job.finish("success", schema.parse(row));
           }
           accept(response.parse(row));
         }
         catch { return failed(); }
       }
     });
-    child.stdin.write(JSON.stringify({ ...input, binary, profile: this.profile }) + "\n");
+    child.stdin.write(JSON.stringify({ ...input, binary, profile: this.profile,
+      ...(trust && { projectHome: this.env.HOME || this.env.USERPROFILE }) }) + "\n");
     return answer.promise;
   }
 

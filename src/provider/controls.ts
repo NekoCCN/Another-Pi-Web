@@ -8,13 +8,59 @@ export const bookmarkText = z.string().trim().min(1).max(96).regex(/^[^\p{Cc}\p{
 const cwd = z.string().min(1).max(4096);
 const thinkingLevel = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const scopeRevision = z.string().regex(/^[a-f0-9]{64}$/u);
+const mcpName = z.string().regex(/^[\w-]{1,128}$/u);
+const selected = { name: mcpName, revision: scopeRevision };
+const review = { ...selected, receipt: z.uuidv4(), confirmed: z.literal(true) };
+const flow = { ...selected, flowId: z.uuidv4() };
+export const mcpAuthControl = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("mcpAuthRead"), ...selected }),
+  z.strictObject({ action: z.literal("mcpLogin"), ...review }),
+  z.strictObject({ action: z.literal("mcpLogout"), ...review }),
+  z.strictObject({ action: z.literal("mcpLoginPoll"), ...flow }),
+  z.strictObject({ action: z.literal("mcpLoginCancel"), ...flow }),
+  z.strictObject({ action: z.literal("mcpLoginSave"), ...flow, confirmed: z.literal(true) }),
+]);
+export type McpAuthControl = z.infer<typeof mcpAuthControl>;
+const mcpExposure = z.enum(["direct", "deferred", "codemode", "hidden"]);
+export const mcpView = z.strictObject({
+  revision: scopeRevision, skipped: z.int().nonnegative(),
+  servers: z.array(z.strictObject({ name: mcpName, transport: z.enum(["stdio", "http"]), enabled: z.boolean(),
+    exposure: mcpExposure, overrides: z.int().nonnegative() })).max(512),
+});
+export type McpView = z.infer<typeof mcpView>;
+export const trustView = z.strictObject({
+  revision: scopeRevision, saved: z.boolean().nullable(), inherited: z.boolean(),
+});
 export const scopeView = z.strictObject({
   revision: scopeRevision, patterns: z.array(label).max(256),
+});
+export const packageView = z.strictObject({
+  revision: scopeRevision, partial: z.boolean(),
+  groups: z.array(z.strictObject({
+    source: label, version: label.optional(), kind: z.enum(["npm", "git", "local", "builtin", "profile"]),
+    status: z.enum(["ready", "blocked", "missing", "version", "unsupported"]), filtered: z.boolean(),
+    resources: z.array(z.strictObject({
+      id: scopeRevision, kind: z.enum(["extensions", "skills", "prompts", "themes"]),
+      path: label, enabled: z.boolean(), editable: z.boolean(),
+    })).max(1024),
+  })).max(130),
 });
 // Numbers reference unchanged patterns in the confirmed revision. Only exact,
 // currently available model identities can be added to the shared profile.
 export const scopeControl = z.discriminatedUnion("action", [
+  ...mcpAuthControl.options,
   z.strictObject({ action: z.literal("scopeRead") }),
+  z.strictObject({ action: z.literal("packagesRead") }),
+  z.strictObject({ action: z.literal("trustRead"), cwd }),
+  z.strictObject({ action: z.literal("trustSet"), cwd, revision: scopeRevision, receipt: z.uuidv4(),
+    trusted: z.boolean(), confirmed: z.literal(true) }),
+  z.strictObject({ action: z.literal("mcpRead") }),
+  z.strictObject({ action: z.literal("mcpSet"), revision: scopeRevision, name: mcpName, confirmed: z.literal(true),
+    enabled: z.boolean().optional(), exposure: mcpExposure.optional() })
+    .refine(row => (row.enabled === undefined) !== (row.exposure === undefined)),
+  z.strictObject({ action: z.literal("mcpReconnect"), revision: scopeRevision, name: mcpName, confirmed: z.literal(true) }),
+  z.strictObject({ action: z.literal("packageSet"), revision: scopeRevision, id: scopeRevision,
+    enabled: z.boolean(), confirmed: z.literal(true) }),
   z.strictObject({
     action: z.literal("scopeSet"), confirmed: z.literal(true), revision: scopeRevision,
     items: z.array(z.union([z.int().min(0).max(255), z.strictObject({
@@ -25,7 +71,7 @@ export const scopeControl = z.discriminatedUnion("action", [
   }),
 ]);
 export type ScopeControl = z.infer<typeof scopeControl>;
-export type ScopeView = z.infer<typeof scopeView>;
+export type ScopeView = z.infer<typeof scopeView> | z.infer<typeof packageView> | z.infer<typeof trustView> | McpView;
 
 const provider = z.object({
   id: label, name: label, models: z.int().nonnegative(), available: z.int().nonnegative(), active: z.boolean(),
@@ -60,13 +106,34 @@ export const providerSettings = z.strictObject({
   activeTools: z.array(label).max(2048).optional(),
 }).refine(value => value.activeTools === undefined || value.mode === undefined || value.mode === "standard");
 
+const llama = z.discriminatedUnion("operation", [
+  z.strictObject({ operation: z.literal("list") }),
+  z.strictObject({ operation: z.literal("sync"), revision: scopeRevision, confirmed: z.literal(true) }),
+  z.strictObject({ operation: z.enum(["load", "unload"]), model: label.max(200),
+    revision: scopeRevision, confirmed: z.literal(true) }),
+  z.strictObject({ operation: z.literal("download"), revision: scopeRevision,
+    model: z.string().max(200).regex(/^[a-z0-9][a-z0-9_-]{0,95}\/[a-z0-9][\w.-]{0,95}(?::[a-z0-9][\w.-]{0,31})?$/iu)
+      .refine(value => !value.includes("..")), confirmed: z.literal(true) }),
+]);
+export const llamaResult = z.object({
+  status: z.enum(["ready", "unconfigured", "local", "changed", "unavailable", "unconfirmed"]),
+  origin: z.string().max(64).optional(), revision: scopeRevision.optional(), synced: z.boolean().optional(), submitted: z.boolean().optional(),
+  models: z.array(z.object({ id: label.max(200), state: z.enum(["unloaded", "loading", "loaded", "downloading", "sleeping", "incomplete", "unloading"]),
+    failed: z.boolean(), context: z.int().positive().optional(), bytes: z.int().positive().optional() })).max(512).optional(),
+});
+
 export const providerControl = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("report"), confirmed: z.literal(true), includeDetails: z.boolean(),
+    reason: z.string().trim().max(2000).regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/u) }),
   z.strictObject({ action: z.literal("bookmark"), targetId: entryId, expectedLeafId: entryId.nullable(), label: bookmarkText.nullable() }),
+  z.strictObject({ action: z.literal("llama"), input: llama }),
   z.strictObject({ action: z.literal("cycleModel") }),
   z.strictObject({ action: z.literal("cycleThinking") }),
   z.strictObject({ action: z.literal("abortRetry") }),
   z.strictObject({ action: z.literal("reload") }),
   z.strictObject({ action: z.literal("exportHtml") }),
+  z.strictObject({ action: z.literal("journalCheck") }),
+  z.strictObject({ action: z.literal("exportJsonl"), scope: z.enum(["branch", "all", "text"]), confirmed: z.literal(true) }),
   z.strictObject({
     action: z.literal("bash"), command: z.string().min(1).max(8192).refine(value =>
       value.trim().length > 0 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(value)),

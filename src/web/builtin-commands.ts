@@ -87,6 +87,7 @@ export type BuiltinParseResult =
 export function opensReadOnlyView(text: string): boolean {
   const parsed = parseBuiltinInput(text);
   return parsed.kind === "builtin" &&
+    parsed.command.name !== "quit" && parsed.command.name !== "exit" &&
     [...panelCommands.map(([name]) => name), "session", "tree", "todo", "rules", "tasks", "help", "hotkeys", "reasoning", "efforts", "settings", "setting"].includes(parsed.command.name);
 }
 

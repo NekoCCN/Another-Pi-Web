@@ -423,6 +423,8 @@
           <div id="runtime-profile" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-profile" tabindex="0" hidden></div>
         </div>
         <div id="runtime-capabilities" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-capabilities" tabindex="0" hidden>
+          <button type="button" class="button" id="pi-changelog" aria-haspopup="dialog" aria-controls="changelog-dialog" data-en="Pi changelog" hidden>Pi 更新日志</button>
+          <button type="button" class="button" id="peer-plugins" aria-haspopup="dialog" aria-controls="plugin-bridge-dialog" data-en="Browse Codex plugins" hidden>使用 Codex 插件</button>
           <section id="acp-capability" class="subpanel stack stack--tight acp-context" aria-labelledby="acp-settings" hidden>
             <h3><button type="button" class="button button--quiet" id="acp-settings" data-manifest="ANOTHER_PI_WEB_ACP_MANIFEST" aria-controls="acp-backend-panel" aria-expanded="false" data-en="ACP backends">ACP 后端</button></h3>
             <div id="acp-backend-panel" hidden></div>
@@ -494,6 +496,20 @@
           <ul id="workspace-browser-entries" class="workspace-entries" aria-label="目录与文件名" data-en-aria-label="Directory and file names" hidden></ul>
         </section>
       </div>
+    </div>
+  </dialog>
+  <dialog id="changelog-dialog" aria-labelledby="changelog-title">
+    <div class="stack">
+      <header class="row row--between"><h2 id="changelog-title" data-en="Pi changelog">Pi 更新日志</h2>
+        <button type="button" class="button button--quiet" data-close data-en="Close">关闭</button></header>
+      <div class="changelog-body stack stack--tight"></div>
+    </div>
+  </dialog>
+  <dialog id="plugin-bridge-dialog" aria-labelledby="plugin-bridge-title">
+    <div class="stack">
+      <header class="row row--between"><h2 id="plugin-bridge-title" data-en="Codex plugins">Codex 插件</h2>
+        <button type="button" class="button button--quiet" data-close data-en="Close">关闭</button></header>
+      <div class="bridge-content stack stack--tight"></div>
     </div>
   </dialog>
   <dialog id="account-dialog" aria-labelledby="account-title">

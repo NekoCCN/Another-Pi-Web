@@ -7,6 +7,7 @@ export type PanelActions = {
   cwd: string;
   save: (settings: Wire) => void;
   run: (action: string, fields?: Wire) => void;
+  request: (input: Wire | File) => Promise<Wire>;
   draft: (text: string, prefix?: boolean) => void;
 };
 
@@ -39,7 +40,8 @@ export function bindProviderPanel(api: Api, providerControls: (state: Wire, acti
   const refresh = button(tr("刷新", "Refresh"), () => void load(), "button--quiet small");
   panel.querySelector("header")!.append(refresh);
   panel.append(status, receipt, body);
-  let active: { id: string; cwd: string; changed: () => void; draft: (text: string, prefix?: boolean) => void } | undefined;
+  let active: { id: string; cwd: string; changed: () => void; draft: (text: string, prefix?: boolean) => void;
+    abort: AbortController; pending: Set<Promise<Wire>> } | undefined;
   let read: AbortController | undefined;
   let poll: number | undefined;
   let focusPanel: string | undefined;
@@ -65,6 +67,10 @@ export function bindProviderPanel(api: Api, providerControls: (state: Wire, acti
     let confirmed = false;
     try {
       if (endpoint) {
+        // Expanding MCP starts a built-in Pi command. Finish that request
+        // before sending a confirmed shell or settings action on this session.
+        if (owner.pending.size) await Promise.allSettled(owner.pending);
+        if (active !== owner) return;
         const result = await api.request(path + "-" + endpoint, input, AbortSignal.timeout(100_000));
         confirmed = true;
         if (active !== owner) return;
@@ -83,6 +89,12 @@ export function bindProviderPanel(api: Api, providerControls: (state: Wire, acti
         cwd: owner.cwd,
         save: data => void load("settings", data),
         run: (action, fields) => void load("actions", { action, ...fields }),
+        request: input => {
+          const pending = api.request(path + (input instanceof File || "ticket" in input ? "-journal" : "-actions"), input,
+            AbortSignal.any([owner.abort.signal, AbortSignal.timeout(65_000)]));
+          owner.pending.add(pending);
+          return pending.finally(() => owner.pending.delete(pending));
+        },
         draft: owner.draft,
       };
       const sections = providerControls(state, actions);
@@ -90,7 +102,10 @@ export function bindProviderPanel(api: Api, providerControls: (state: Wire, acti
         poll = window.setTimeout(() => { if (active === owner) void load(); }, 1400);
       }
       const firstLoad = !body.childElementCount;
-      body.replaceChildren(...sections);
+      // Background snapshots must not discard uploads or outstanding profile changes.
+      const editing = new Map([...body.querySelectorAll<HTMLElement>("[data-panel][data-editing]")]
+        .map(part => [part.dataset.panel, part]));
+      body.replaceChildren(...sections.map(part => editing.get(part.dataset.panel) ?? part));
       for (const part of body.querySelectorAll<HTMLDetailsElement>("details")) {
         part.open = opened.has(part.dataset.panel) || Boolean(focusPanel && (focusPanel === part.dataset.panel || part.querySelector('[data-panel="' + CSS.escape(focusPanel) + '"]')))
           || (firstLoad && !focusPanel && part === body.querySelector("details"));
@@ -114,6 +129,7 @@ export function bindProviderPanel(api: Api, providerControls: (state: Wire, acti
 
   function reset() {
     clearTimeout(poll);
+    active?.abort.abort();
     active = undefined;
     read?.abort();
     read = undefined;
@@ -131,7 +147,7 @@ export function bindProviderPanel(api: Api, providerControls: (state: Wire, acti
       return;
     }
     reset();
-    active = { id, cwd, changed, draft };
+    active = { id, cwd, changed, draft, abort: new AbortController(), pending: new Set() };
     focusPanel = target;
     panel.hidden = false;
     void load();

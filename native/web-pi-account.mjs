@@ -134,7 +134,7 @@ function verifyPackage(root, name, expected) {
   requireCondition(pkg.name === "@earendil-works/" + name && pkg.version === "1.8.0");
 }
 
-async function loadSdk(binary, settingsOnly = false) {
+async function loadSdk(binary, settingsOnly = false, packages = false, mcp = false, trust = false, mcpAuth = false) {
   const [major, minor] = process.versions.node.split(".").map(Number);
   requireCondition(major > 22 || (major === 22 && minor >= 19));
   const cli = realpathSync(binary);
@@ -149,7 +149,37 @@ async function loadSdk(binary, settingsOnly = false) {
   const file = name => pathToFileURL(join(root, "dist", "core", name + ".js")).href;
   const { createRequire, findPackageJSON } = await import("node:module");
   // Use the same lock as Pi's FileSettingsStorage, also for first creation.
-  if (settingsOnly) return createRequire(file("settings-manager"))("proper-lockfile");
+  if (settingsOnly) {
+    const { lockSync } = createRequire(file("settings-manager"))("proper-lockfile");
+    if (trust) {
+      const { ProjectTrustStore, getProjectTrustOptions } = await import(file("trust-manager"));
+      return { lockSync, trust: { ProjectTrustStore, getProjectTrustOptions } };
+    }
+    if (mcp) {
+      const dir = dirname(findPackageJSON("@earendil-works/pi-mcp", file("mcp-servers")));
+      requireCondition(dir === join(scope, "pi-mcp") || dir === join(root, "node_modules", "@earendil-works", "pi-mcp"));
+      requireCondition(realpathSync(dir) === dir);
+      checkOwned(dirname(dir), true);
+      checkOwned(dirname(dirname(dir)), true);
+      verifyPackage(dir, "pi-mcp", "a258afc92f86c910d8effc318d73d52243087ea2926168332e2139fa96c26da6");
+      const { validateMcpServerConfig } = await import(file("mcp-servers"));
+      if (mcpAuth) {
+        const runtime = file("../extensions/mcp/runtime");
+        const ai = dirname(findPackageJSON("@earendil-works/pi-ai", runtime));
+        requireCondition(ai === join(scope, "pi-ai") || ai === join(root, "node_modules", "@earendil-works", "pi-ai"));
+        requireCondition(realpathSync(ai) === ai);
+        checkOwned(dirname(ai), true);
+        checkOwned(dirname(dirname(ai)), true);
+        verifyPackage(ai, "pi-ai", "a3da06ef59cd1d982c5040796c8072b24fc31ba07ba976c2d360bb89d0482935");
+        const { runMcpCommand } = await import(file("../extensions/mcp/cli"));
+        const { McpOAuthCredentialStore } = await import(runtime);
+        const { mcpNamespace } = await import(pathToFileURL(join(dir, "dist", "naming.js")).href);
+        return { lockSync, validateMcpServerConfig, runMcpCommand, McpOAuthCredentialStore, mcpNamespace };
+      }
+      return { lockSync, validateMcpServerConfig };
+    }
+    return packages ? { lockSync, ...await import(file("package-manager")) } : { lockSync };
+  }
   const dependency = findPackageJSON("@earendil-works/pi-ai", file("model-runtime"));
   const ai = dirname(dependency);
   // A prefix install can hoist pi-ai, a global npm install usually nests it.
@@ -196,11 +226,11 @@ function revision(auth) {
 
 // Replace just the top-level array, preserving other settings byte-for-byte
 // (including numbers that would lose precision on a JSON round trip).
-function editScope(source, config, patterns) {
+function editArray(source, config, key, patterns) {
   const encoded = JSON.stringify(patterns);
-  if (!Object.hasOwn(config, "enabledModels")) {
+  if (!Object.hasOwn(config, key)) {
     const at = source.indexOf("{") + 1;
-    return source.slice(0, at) + '"enabledModels":' + encoded + (Object.keys(config).length ? "," : "") + source.slice(at);
+    return source.slice(0, at) + JSON.stringify(key) + ":" + encoded + (Object.keys(config).length ? "," : "") + source.slice(at);
   }
   let depth = 0, from = -1, to = -1;
   for (const token of source.matchAll(/"(?:[^"\\]|\\.)*"|[\[\]{}]/gu)) {
@@ -208,35 +238,54 @@ function editScope(source, config, patterns) {
     if (value === "{" || value === "[") depth++;
     else if (value === "}" || value === "]") {
       if (--depth === 1 && from >= 0 && to < 0) to = token.index + 1;
-    } else if (depth === 1 && JSON.parse(value) === "enabledModels" &&
+    } else if (depth === 1 && JSON.parse(value) === key &&
         /^\s*:/u.test(source.slice(token.index + value.length))) {
       requireCondition(from < 0);
       from = source.indexOf("[", token.index + value.length);
     }
   }
   requireCondition(from >= 0 && to > from);
-  return source.slice(0, from) + encoded + source.slice(to);
+  const updated = typeof patterns === "function" ? patterns(source.slice(from, to)) : encoded;
+  return source.slice(0, from) + updated + source.slice(to);
 }
 
-function modelScope({ profile, action, revision: expected, items, confirmed }, { lockSync }) {
-  const path = join(profile, "settings.json");
+function modelScope({ action, items, confirmed }, config, source) {
+  const before = Object.hasOwn(config, "enabledModels") ? config.enabledModels : [];
+  const valid = value => typeof value === "string" && value.length > 0 && value.length <= 256 && !/[\p{Cc}\p{Cf}]/u.test(value);
+  requireCondition(Array.isArray(before) && before.length <= 256 && before.every(valid));
+  if (action === "scopeRead") return { view: { patterns: before } };
+  requireCondition(action === "scopeSet" && confirmed === true && Array.isArray(items) && items.length <= 256);
+  const patterns = items.map(item => Number.isInteger(item) ? before[item] : item.provider + "/" + item.modelId);
+  requireCondition(patterns.every(valid));
+  if (JSON.stringify(before) === JSON.stringify(patterns)) return { view: { patterns } };
+  return { view: { patterns }, output: editArray(source, config, "enabledModels", patterns) };
+}
+
+async function settingsOperation(input, { lockSync, DefaultPackageManager, validateMcpServerConfig, trust, mcpCredentials }, inspect) {
+  const { profile, action, revision: expected } = input;
+  const path = join(profile, mcpCredentials ? "mcp-auth.json" : trust ? "trust.json" : validateMcpServerConfig ? "mcp.json" : "settings.json");
+  const project = trust && await import("./web-pi-trust.mjs");
   const identity = () => {
     checkOwned(profile, true);
     requireCondition(isAbsolute(profile) && realpathSync(profile) === profile);
     const dir = lstatSync(profile, { bigint: true });
     const file = lstatSync(path, { throwIfNoEntry: false });
     if (file) {
-      checkOwned(path, false);
+      checkOwned(path, false, Boolean(mcpCredentials));
       requireCondition(file.nlink === 1 && file.size <= 1024 * 1024 && realpathSync(path) === path);
       if (process.platform !== "win32") requireCondition(file.uid === process.getuid() && (file.mode & 0o200));
     }
-    return createHash("sha256").update([dir.dev, dir.ino, file ? revision(path) : "missing"].join("/")).digest("hex");
+    const stamps = [dir.dev, dir.ino, file ? revision(path) : "missing"];
+    if (project) stamps.push(project.trustIdentity(input, checkOwned));
+    return createHash("sha256").update(stamps.join("/")).digest("hex");
   };
   identity();
-  const release = lockSync(path, { realpath: false });
+  const release = trust ? lockSync(profile, { realpath: false, lockfilePath: path + ".lock" })
+    : lockSync(path, { realpath: false });
   try {
     const current = identity();
-    if (action === "scopeSet" && current !== expected) return { type: "conflict" };
+    if ((action === "scopeSet" || action === "packageSet" || action === "mcpSet" || action === "trustSet") &&
+        current !== expected) return { type: "conflict" };
     const exists = lstatSync(path, { throwIfNoEntry: false });
     let source = "{}";
     if (exists) {
@@ -250,15 +299,17 @@ function modelScope({ profile, action, revision: expected, items, confirmed }, {
     requireCondition(identity() === current);
     const config = JSON.parse(source.replace(/^\uFEFF/u, ""));
     requireCondition(config && typeof config === "object" && !Array.isArray(config));
-    const before = Object.hasOwn(config, "enabledModels") ? config.enabledModels : [];
-    const valid = value => typeof value === "string" && value.length > 0 && value.length <= 256 && !/[\p{Cc}\p{Cf}]/u.test(value);
-    requireCondition(Array.isArray(before) && before.length <= 256 && before.every(valid));
-    if (action === "scopeRead") return { patterns: before, revision: current };
-    requireCondition(action === "scopeSet" && confirmed === true && Array.isArray(items) && items.length <= 256);
-    const patterns = items.map(item => Number.isInteger(item) ? before[item] : item.provider + "/" + item.modelId);
-    requireCondition(patterns.every(valid));
-    if (JSON.stringify(before) === JSON.stringify(patterns)) return { patterns, revision: current };
-    const output = editScope(source, config, patterns);
+    const { view, output } = inspect
+      ? await inspect(config, source, current, identity)
+      : project
+      ? project.trustSettings(input, config, source, trust)
+      : DefaultPackageManager
+      ? await (await import("./web-pi-packages.mjs")).packageSettings(input, config, source, DefaultPackageManager, editArray)
+      : validateMcpServerConfig
+      ? (await import("./web-pi-mcp.mjs")).mcpSettings(input, config, source, validateMcpServerConfig)
+      : modelScope(input, config, source);
+    if (identity() !== current) return { type: "conflict" };
+    if (!output) return view.type ? view : { ...view, revision: current };
     requireCondition(Buffer.byteLength(output) <= 1024 * 1024);
     const staging = join(profile, ".scope-" + randomUUID());
     const fd = openSync(staging, "wx", 0o600);
@@ -275,7 +326,7 @@ function modelScope({ profile, action, revision: expected, items, confirmed }, {
     } finally {
       try { unlinkSync(staging); } catch (error) { if (error?.code !== "ENOENT") throw error; }
     }
-    return { patterns, revision: identity() };
+    return { ...view, revision: identity() };
   } finally { release(); }
 }
 
@@ -423,12 +474,20 @@ export async function runAccountHelper(load = loadSdk) {
     const row = await first;
     const input = JSON.parse(row);
     requireCondition(input.action === "scopeSet" || row.length <= 16384);
-    const scope = input.action === "scopeRead" || input.action === "scopeSet";
+    const packages = input.action === "packagesRead" || input.action === "packageSet";
+    const mcpAuth = ["mcpAuthRead", "mcpLogin", "mcpLogout"].includes(input.action);
+    const mcp = mcpAuth || input.action === "mcpRead" || input.action === "mcpSet";
+    const trust = input.action === "trustRead" || input.action === "trustSet";
+    const scope = packages || mcp || trust || input.action === "scopeRead" || input.action === "scopeSet";
     let sdk;
-    try { sdk = await load(input.binary, scope); }
+    try { sdk = await load(input.binary, scope, packages, mcp, trust, mcpAuth); }
     catch { send({ type: "unsupported" }); return; }
     signal.throwIfAborted();
-    if (scope) return send(modelScope(input, sdk));
+    if (mcpAuth) {
+      const { operateMcpAuth } = await import("./web-pi-mcp-auth.mjs");
+      return send(await operateMcpAuth(input, sdk, { signal, send, save, settingsOperation }));
+    }
+    if (scope) return send(await settingsOperation(input, sdk));
     const providers = await operate(input, sdk, { send, signal, save });
     send(providers === "conflict" ? { type: "conflict" } : { type: "complete", providers });
   } catch {

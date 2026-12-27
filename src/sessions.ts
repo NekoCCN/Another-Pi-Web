@@ -1,3 +1,4 @@
+import type { PeerPlugins } from "./plugin-bridge.ts";
 import { link, lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
@@ -325,7 +326,7 @@ export class Sessions {
    * available, the native runtime places the new journal itself (pathless open)
    * under the shared profile bucket and binds the durable id. Otherwise the
    * legacy private dataDir journal is used, never a silent half-shared mix. */
-  async create(cwd: string, name?: string): Promise<SessionView> {
+  async create(cwd: string, name?: string, peerPlugins?: PeerPlugins): Promise<SessionView> {
     const key = await this.#requireWorkspace(cwd);
     const id = sessionKey.parse(crypto.randomUUID());
     const base = { id, cwd, name: name ?? "新会话", updatedAt: Date.now(), archived: false, settled: false,
@@ -335,7 +336,7 @@ export class Sessions {
     if (sharedDir !== undefined) {
       const durable = crypto.randomUUID();
       const row: SavedSession = { ...base, nativeId: durable, shared: true };
-      await this.#open(row, { durableId: durable, nativePlaced: { profileDir: sharedDir }, publishName: true });
+      await this.#open(row, { durableId: durable, nativePlaced: { profileDir: sharedDir }, publishName: true, peerPlugins });
       try {
         await this.#persist(id, () => row);
       } catch (error) {
@@ -347,7 +348,7 @@ export class Sessions {
       return this.#view(row);
     }
     const row: SavedSession = base;
-    await this.#open(row, { publishName: true });
+    await this.#open(row, { publishName: true, peerPlugins });
     try {
       await this.#persist(id, () => row);
     } catch (error) {
@@ -373,14 +374,14 @@ export class Sessions {
   }
 
   async #open(row: SavedSession, opts: { branchNativeId?: string; sourcePath?: string; durableId?: string;
-    publishName?: boolean; nativePlaced?: { profileDir: string } } = {}): Promise<WireObject> {
+    peerPlugins?: PeerPlugins; publishName?: boolean; nativePlaced?: { profileDir: string } } = {}): Promise<WireObject> {
     this.#attaching.add(row);
     try { return await this.#openNative(row, opts); }
     finally { this.#attaching.delete(row); }
   }
 
   async #openNative(row: SavedSession, opts: { branchNativeId?: string; sourcePath?: string; durableId?: string;
-    publishName?: boolean; nativePlaced?: { profileDir: string } }): Promise<WireObject> {
+    peerPlugins?: PeerPlugins; publishName?: boolean; nativePlaced?: { profileDir: string } }): Promise<WireObject> {
     if (this.workspaces instanceof WorkspaceAccess && !this.engine.status.online) await this.workspaces.verifyEngineDirectory(this.engine.cwd);
     await this.#requireRowWorkspace(row);
     // Native-placed (shared) opens omit sessionPath: the runtime generates the
@@ -394,6 +395,7 @@ export class Sessions {
       retain_on_disconnect: true,
       auto_title: row.autoTitle === true,
     };
+    if (opts.peerPlugins) fields.peerPlugins = opts.peerPlugins;
     if (opts.durableId !== undefined) {
       fields.durableSessionId = opts.durableId;
       if (sessionPath && this.hostGuard?.checkTerminal) {
@@ -1509,7 +1511,7 @@ export class Sessions {
     const write = method !== "provider_options" && !(method === "provider_scope" && fields.action === "scopeRead");
     if (write && (this.#extensionCommands.has(id) || this.#modelWrites.has(id) ||
         (live.runtime && this.#treeWrites.get(live.runtime)?.pending))) throw extensionBusy();
-    if (write && (method === "provider_configure" || method === "provider_scope" || ["bash", "bookmark", "cycleModel", "cycleThinking", "reload"].includes(String(fields.action)))) {
+    if (write && (method === "provider_configure" || method === "provider_scope" || ["bash", "bookmark", "cycleModel", "cycleThinking", "reload", "llama", "report"].includes(String(fields.action)))) {
       if (live.running || row.archived || this.#actionWrites.has(live)) throw extensionBusy();
     }
     const pending = this.engine.requestExisting(method, { ...fields, sessionId: live.route }, 60_000);

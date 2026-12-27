@@ -90,7 +90,8 @@ native("real workspace references, MCP tool selection, editable prompt library a
       const mcp = "[data-panel=mcp][open]";
       await wait(query(mcp) + "?.innerText.includes('offline-test')");
       expect(await page.evaluate(query(mcp) + ".innerText")).not.toMatch(/sensitive-value|never-run|PRIVATE_KEY/);
-      const remoteTool = mcp + " input[value=mcp__local_test__find]";
+      await click(mcp + " button", "Edit session tool permissions");
+      const remoteTool = "[data-panel=tools][open] [data-panel=mcp-tools][open] input[value=mcp__local_test__find]";
       await wait(query(remoteTool) + "?.checked");
       await click(remoteTool);
       await click("[data-panel=tools] form button", "Save tool permissions");

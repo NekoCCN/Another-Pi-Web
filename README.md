@@ -2,7 +2,7 @@
 
 在浏览器里使用本机 Pi CLI。工作台沿用 [OmO Web](https://github.com/NekoCCN/OmO-Web) 的会话栏、对话区和运行详情，通过 [Pi RPC](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/rpc-commands.md) 连接 Pi。可独立运行，无需安装 OmO。
 
-[快速启动](#快速启动) · [功能入口](#功能入口) · [安装包与访问设置](packaging/npm/README.md) · [终端共享](docs/pi-terminal.md) · [测试](#开发与验证)
+[快速启动](#快速启动) · [功能入口](#功能入口) · [使用 Codex 插件](docs/plugin-bridge.md) · [安装包与访问设置](packaging/npm/README.md) · [终端共享](docs/pi-terminal.md) · [测试](#开发与验证)
 
 ![Another Pi Web 桌面版，展示会话列表、代码对话与工具设置](docs/screenshots/workbench.png)
 
@@ -31,7 +31,12 @@ ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun run start
 | 侧栏底部的 **Pi 账号** | 查看内建 OAuth 状态、在本机授权、取消和退出。见[提供商支持列表](docs/pi-account.md) |
 | 详情 → **模型** | 筛选和切换模型，按本浏览器固定的顺序前后轮换。`/scoped-models` 可读取[Pi CLI 的轮换范围](docs/pi-tree-models.md#管理-pi-cli-的轮换范围)，复制到浏览器，或确认后保存全局规则供新会话使用 |
 | 详情 → **工具** | 选择允许的工具、处理审批、设置投递和重试、重载资源、导出 HTML。更改全局设置前会提示其影响 |
-| 工具 → **工具与审批 → MCP 服务与工具** | 用 `/mcp` 查看 Pi 报告的服务和工具，在 Standard 模式中勾选并保存会话工具权限。[登录、重连和服务开关](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/mcp.md#inspect-or-change-a-server)请在 Pi 终端操作 |
+| 工具 → **MCP 服务与工具** | `/mcp` 查看连接、工具数和[个人配置](docs/pi-mcp.md)，可启停服务、调整可见性和重连。支持符合要求的同源 HTTP 服务登录和本机退出。跨域与自定义认证请使用 Pi 终端 |
+| 工具 → **Pi 扩展包与资源** | `/packages`、`/plugins`、`/config` [筛选和启停包内资源](docs/pi-packages.md)。`/trust` 查看和保存[当前目录的信任决定](docs/pi-trust.md) |
+| 工具 → **历史检查与导入导出** | `/history-check`、`/import` 和 `/export` 可检查日志、导入独立副本、[导出分支或整棵会话树](docs/pi-history.md) |
+| 工具 → **llama.cpp** | `/llama` 使用 Pi 配置的[本机模型路由](docs/pi-local.md)，可加载、卸载、同步、下载和暂停 |
+| 工具 → **分享对话正文** | `/share` 先生成可编辑的文字副本，选择复制、下载、系统分享或[发布非公开 Gist](docs/pi-local.md#分享前先检查正文)。`/bug` 和 `/debug` 生成本机诊断 ZIP |
+| 详情 → **扩展** | `/codex-plugins` 或 `/plugin-bridge` [预览、插入草稿或在新会话使用 Codex 技能、模板与兼容 MCP](docs/plugin-bridge.md)。`/changelog` 查看已安装 Pi 的更新日志 |
 | 工具 → **技能** 和 **提示模板** | 用 `/skills` 和 `/templates` 浏览 Pi 返回的条目。点选名称将调用命令插入草稿开头，发送前可编辑 |
 | 详情 → **概览** | 浏览[会话树、书签和分支](docs/pi-tree-models.md)，选择节点恢复草稿或切换分支。可选的分支摘要会调用模型 |
 | 输入框 → **队列** | 用 `/queue` 在概览中查看排队输入，`/retry` 打开投递与重试设置 |
@@ -56,6 +61,7 @@ ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun run start
 
 ## 配置与限制
 
+- `/quit` 和 `/exit` 确认后关闭当前空闲会话，保留历史和工作台服务。
 - 默认启动 `pi --mode rpc`。独立终端须显式加载 `native/web-pi-terminal.mjs` 才能被工作台发现。未加载的进程不参与互斥，请勿同时写入或移走同一日志。
 - 仅本机直连、前台启动且官方 npm 版 Pi 1.8.0 通过校验时开放账号管理。9 个内建 OAuth 提供商中，GitHub Copilot、Kimi Code、Meta、OpenAI Codex、OpenRouter 和 xAI 可从网页开始授权。其余登录方式和自定义凭据请在 Pi 中管理。退出影响共用同一配置的所有会话。
 - `/login`、`/models`、`/tools`、`/export` 和 `/reload` 有对应界面。`/theme` 设置网页外观与语言，`/keybindings` 查看网页快捷键。直接运行 Shell 默认关闭，需要时查阅[前台启动设置](packaging/npm/README.md)。
