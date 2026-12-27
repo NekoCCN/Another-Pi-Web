@@ -239,8 +239,12 @@
   border-radius: var(--r2);
 }
 .pi-palette-preview .stack { border: var(--stroke) solid var(--line); }
-.pi-palette-preview .row { border-inline-start: var(--s1) solid currentColor; }
-.pi-palette-preview .row span { inline-size: var(--s8); block-size: var(--s5); border-radius: var(--r1); }
+.pi-palette-preview .row span {
+  inline-size: var(--s8);
+  block-size: var(--s5);
+  border: var(--focus) solid currentColor;
+  border-radius: var(--r1);
+}
 :root:has(#workspace-preferences:popover-open) #preferences-button { background: var(--selection-surface); }
 :root:has(#compact-preferences-slot > #preferences-button) #workspace-preferences {
   inset-block-start: auto;
