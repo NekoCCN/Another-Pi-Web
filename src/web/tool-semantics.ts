@@ -51,6 +51,21 @@ const secretPrefix = /^(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA[A-Z0-9]{16
 const safeAgentRoute = (value: unknown): value is string =>
   typeof value === "string" && /^[a-z][a-z0-9_-]{0,47}$/u.test(value) && !secretPrefix.test(value);
 
+// Pi's own plugin may own "subagent". Identify its launch arguments before reading Web defaults.
+export function piSubagentRecap(name: string, args: unknown): ToolRecap | undefined {
+  if (name !== "subagent" && name !== "subagent_workflow") return;
+  const input = object(args);
+  const workflow = name === "subagent_workflow" || Array.isArray(object(input.options).chain) || Array.isArray(input.chain);
+  const count = Array.isArray(input.tasks) ? input.tasks.length : undefined;
+  if (!workflow && count === undefined && input.agent === undefined && input.task === undefined) return;
+  const target = count !== undefined ? tr(`并行 ${count} 项`, `${count} parallel tasks`)
+    : safeAgentRoute(input.agent) ? input.agent : "";
+  const mode = typeof input.async === "boolean" ? input.async ? tr("后台", "Background") : tr("前台", "Foreground") : "";
+  const routing = [target, mode].filter(Boolean);
+  return { kind: "agent", label: "Pi", operation: workflow ? tr("子代理工作流", "Subagent workflow") : tr("派发子代理", "Run subagent"),
+    agentRouting: routing, preview: routing.join(" · ") };
+}
+
 function agentRouting(input: Wire): readonly string[] {
   const routing: string[] = [];
   for (const [caption, value] of [[tr("类别", "Category"), input.category], [tr("角色", "Role"), input.subagent_type]] as const) {
@@ -226,7 +241,9 @@ export function recapTool(name: string, args: unknown): ToolRecap {
       const scope = scopes.length === 1 ? str(scopes[0]) : "";
       return { kind: "context", label: "Ctx Purge", operation: tr("清除上下文", "Clear context"), facts: scope ? [[tr("清除范围", "Scope"), scope]] : undefined };
     }
-    case "subagent": {
+    case "subagent_workflow": case "subagent": case "omo_subagent": {
+      const pi = piSubagentRecap(tool, input);
+      if (pi) return pi;
       const agent = { kind: "agent", label: "Agent" } as const;
       const backend = typeof input.backend === "string" && /^external-[a-z0-9][a-z0-9-]{0,69}$/u.test(input.backend) &&
         !secretPrefix.test(input.backend.slice("external-".length)) ? input.backend : undefined;
@@ -235,7 +252,10 @@ export function recapTool(name: string, args: unknown): ToolRecap {
         case "models": return { ...agent, operation: tr("查看模型", "List models"), target: backend };
         case "output": return { ...agent, operation: tr("查看任务", "View task") };
         case "cancel": return { ...agent, operation: tr("取消任务", "Cancel task") };
-        case "spawn": case undefined: break;
+        case "spawn": break;
+        case undefined:
+          if (tool === "subagent" && input.prompt === undefined) return agent;
+          break;
         default: return agent;
       }
       const route = input.category === undefined && input.subagent_type === undefined

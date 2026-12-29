@@ -1,6 +1,18 @@
 import { expect, test } from "bun:test";
 import { recapTool } from "../src/web/tool-semantics.ts";
 
+test("an existing Pi subagent tool keeps its own launch shape beside omo_subagent", () => {
+  const web = { backend: "external-demo", prompt: "private" };
+  expect(recapTool("omo_subagent", web)).toEqual(recapTool("subagent", web));
+  const plugin = recapTool("subagent", { agent: "scout", task: "private task", async: true });
+  expect(plugin).toMatchObject({ label: "Pi", preview: "scout · 后台" });
+  expect(JSON.stringify(plugin)).not.toContain("private");
+  expect(recapTool("subagent", { tasks: [{ agent: "one" }, { agent: "two" }] }).preview).toBe("并行 2 项");
+  expect(recapTool("subagent", { options: { chain: [] } }).operation).toBe("子代理工作流");
+  expect(recapTool("subagent", { agent: "sk-private", task: "private" }).preview).toBe("");
+  expect(recapTool("subagent", {}).agentRouting).toBeUndefined();
+});
+
 test("subagent recaps distinguish direct, named and background dispatch without echoing private fields", () => {
   const args = { prompt: "private prompt", model: "private/model", task_id: "private-task" };
   for (const [input, route] of [

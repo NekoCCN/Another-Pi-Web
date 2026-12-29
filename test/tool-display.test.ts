@@ -885,6 +885,39 @@ browserTest("Mixed execution results group by outer tool and keep their focused 
   });
 });
 
+browserTest("Agents lists only this conversation's Pi plugin calls and jumps to the matching tool at 320px", async () => {
+  const task = { agent: "scout", task: "private-prompt", async: true };
+  await withWorkbench(320, [
+    { role: "user", content: "查看子代理" },
+    assistant(call("one", "subagent", task), call("two", "omo_subagent", { prompt: "private-web" }),
+      call("three", "subagent", { prompt: "private-web" })),
+    result("one", "subagent", false, "private-output"), result("two", "omo_subagent", false, "private-web"),
+  ], async (browser, emit) => {
+    await browser.click("#details-button");
+    await browser.click("#runtime-open-subagents");
+    const panel = "document.querySelector('#pi-subagent-runs')";
+    await waitFor(browser, `${panel}.querySelector('button')`);
+    const content = () => browser.evaluate<string>(`${panel}.innerText`);
+    expect(await content()).toMatch(/scout.*后台[\s\S]*工具已返回/u);
+    expect(await content()).not.toMatch(/private|本机|已完成/u);
+    expect(await browser.evaluate(`${panel}.querySelectorAll('li').length`)).toBe(1);
+    const event = { toolCallId: "live", toolName: "subagent" };
+    emit({ ...event, type: "tool_execution_start", args: { agent: "worker", task: "private-live" } });
+    await waitFor(browser, `${panel}.innerText.includes('调用中')`);
+    emit({ ...event, type: "tool_execution_end", isError: true, result: { content: [text("private-error")] } });
+    await waitFor(browser, `${panel}.innerText.includes('调用失败')`);
+    expect(await content()).not.toContain("private");
+    expect(await browser.evaluate(`${panel}.scrollWidth <= ${panel}.clientWidth`)).toBe(true);
+    await browser.click("#runtime-open-overview");
+    await waitFor(browser, `${panel}.hidden && !${panel}.childElementCount`);
+    await browser.click("#runtime-open-subagents");
+    await waitFor(browser, `${panel}.querySelectorAll('li').length === 2`);
+    await browser.evaluate(`${panel}.querySelector('li:last-child button').click()`);
+    await waitFor(browser, "document.activeElement.matches('.tool-summary')");
+    expect(await browser.evaluate("document.activeElement.innerText")).toContain("scout");
+  });
+});
+
 browserTest("Category rows expose only recognized operations and reserve the Bash command for the open terminal", async () => {
   const payloads = [
     ["memory", { command: "str_replace", file_path: "private-memory-path", new_string: "private-memory-data" }],
