@@ -334,6 +334,10 @@ export class Transcript {
     }, { passive: true });
   }
 
+  toolSummary(id: string) {
+    return this.toolViews.get(`id:${id}`)?.node.querySelector<HTMLElement>(".tool-summary");
+  }
+
   private nearEnd(): boolean {
     const { scrollHeight, clientHeight, scrollTop } = this.scroller;
     return scrollHeight - clientHeight - scrollTop < 72;

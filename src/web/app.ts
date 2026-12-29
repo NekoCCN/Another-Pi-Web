@@ -40,6 +40,7 @@ import { bindCommandListKeys } from "./command-list-keys.ts";
 import { createExtensionPanel } from "./extension-panel.ts";
 import { mountSessionMode } from "./session-mode.ts";
 import type { ExtensionRun } from "./extension-panel.ts";
+import { syncPiSubagentRuns } from "./pi-subagent-runs.ts";
 import { mountAcpNative } from "./acp-native.ts";
 import { projectCacheRates, projectContextUsage } from "../runtime-metrics.ts";
 import { bindProjectRules, readGenerationSpeed, thinkingLabels } from "./session-sidebar.ts";
@@ -2596,6 +2597,7 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
     }
     case "tasks":
       openDetails("subagents", prompt);
+      box("details-scroll").scrollTop = 0;
       return inspector.open;
     case "help":
     case "hotkeys":
@@ -3073,6 +3075,15 @@ function syncAcpEntries(view: View | undefined): void {
   syncContextControls(view);
   const selected = inspector.querySelector('[role="tab"][aria-selected="true"]')?.id;
   const tab = selected === "runtime-open-subagents" ? "agents" : selected === "runtime-open-capabilities" ? "tools" : undefined;
+  box("subagent-shortcuts").hidden = !(inspector.open && extraSession(view) && tab === "agents" && !peekDetails);
+  syncPiSubagentRuns(box("pi-subagent-runs"), inspector.open && tab === "agents" && !peekDetails && view?.status === "ready" ? view : undefined, id => {
+    const target = stream.toolSummary(id);
+    if (view !== current || !target?.isConnected) return false;
+    if (inspector.matches(":modal")) closeDetails(false);
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center" });
+    return true;
+  });
   acpNative.sync(inspector.open && extraSession(view) && tab && !peekDetails ? {
     sessionId: view.session.id, viewKey: view, tab, availability: extensionAvailability(view),
   } : undefined);
@@ -3551,6 +3562,7 @@ function dockDetailsOnReady(view: View | undefined, enteringDesktop = false): vo
 function closeDetails(restoreFocus = true): void {
   if (!inspector.open) return;
   acpNative.sync();
+  syncPiSubagentRuns(box("pi-subagent-runs"));
   contextControls.sync();
   peekDetails = false;
   extensionPanel.reset(inspector);
@@ -4089,6 +4101,13 @@ function listen(): void {
     }
     if (current?.session.id === view.session.id && releases.get(view.session.id) === receipt) renderView();
   });
+  for (const [id, heading] of [["jump-to-agent", "acp-agent-heading"], ["jump-to-routes", "subagent-routes-heading"]]) {
+    btn(id).addEventListener("click", () => {
+      const target = box(heading);
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "start" });
+    });
+  }
   btn("details-button").addEventListener("click", () => { if (inspector.open) dismissDetails(); else openDetails(); });
   for (const kind of historyKinds) {
     historyDisclosure(kind).addEventListener("toggle", () => {
