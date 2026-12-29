@@ -1,6 +1,5 @@
 {
   "name": "another-pi-web",
-  "private": true,
   "license": "MIT",
   "description": "Local browser workbench for Pi",
   "type": "module",
