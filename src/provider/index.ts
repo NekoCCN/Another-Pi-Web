@@ -8,7 +8,7 @@ import type { WireObject } from "../protocol.ts";
 import { readOwnedJournalHeader } from "../cli-history.ts";
 import { claimPiJournal, type PiJournalLease } from "../../native/web-pi-history.mjs";
 import { changed, journal } from "./journal.ts";
-import { PiSession } from "./session.ts";
+import { PiSession, type Delegate } from "./session.ts";
 import { PiAccount } from "./account.ts";
 import { mcpAuthControl, mcpView, scopeControl, trustView } from "./controls.ts";
 import { McpAuthorizations } from "./mcp-auth.ts";
@@ -31,7 +31,7 @@ export class Provider {
 
   constructor(readonly command: readonly [string, ...string[]], readonly cwd: string,
     readonly onEvent: (frame: WireObject) => void, _onExit: (error: WebError) => void,
-    env: NodeJS.ProcessEnv = process.env) {
+    env: NodeJS.ProcessEnv = process.env, private readonly delegate?: Delegate) {
     this.#profile = resolve(env.PI_CODING_AGENT_DIR || join(env.HOME || env.USERPROFILE || homedir(), ".pi", "agent"));
     this.env = { ...env, PI_CODING_AGENT_DIR: this.#profile };
     this.#account = new PiAccount(command, this.env, this.#profile);
@@ -85,7 +85,7 @@ export class Provider {
           this.onEvent({ type: "session_closed", sessionId: session.route, reason: "engine_disconnected" });
           void this.#stop(session);
         }
-      }, lease?.fd, plugins);
+      }, lease?.fd, plugins, this.delegate);
       if (lease) this.#leases.set(session.route, lease);
       lease = undefined;
       this.#sessions.set(session.route, session);

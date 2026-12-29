@@ -25,6 +25,7 @@ const maxControls = 128;
 type Source = { cwd: string; id: string; path: string };
 type Dialog = { value: WireObject; timer?: ReturnType<typeof setTimeout> };
 type Receipt = { data?: WireObject };
+export type Delegate = (parent: string, callId: string, input: unknown, signal: AbortSignal) => Promise<string>;
 
 export class PiSession {
   readonly route = crypto.randomUUID();
@@ -34,13 +35,14 @@ export class PiSession {
   readonly #receipts = new Map<string, Receipt>();
   readonly #requests = new Map<string, { signature: string; pending: Promise<WireObject> }>();
   readonly #dialogs = new Map<string, Dialog>();
+  readonly #delegations = new Map<string, AbortController | null>();
   readonly #status = new Map<string, string>();
   readonly #widgets = new Map<string, string[]>();
   readonly #shells = new Map<string, WireObject>();
   readonly #userShell: UserShell;
   #userShellRow?: WireObject;
   readonly #partial = new PartialMessage();
-  #bridge?: { cwd: string; id: string; mode: string };
+  #bridge?: { cwd: string; id: string; mode: string; subagent: boolean };
   #treeBusy = false;
   #stats?: Promise<WireObject>;
   #queue: WireObject[] = [];
@@ -60,7 +62,8 @@ export class PiSession {
   #startupDialog = false;
 
   constructor(readonly source: Source, command: readonly [string, ...string[]], env: NodeJS.ProcessEnv, fields: WireObject,
-    readonly emit: (event: WireObject) => void, onExit: () => void, leaseFd?: number, private readonly plugins?: PeerPlugins) {
+    readonly emit: (event: WireObject) => void, onExit: () => void, leaseFd?: number, private readonly plugins?: PeerPlugins,
+    private readonly delegate?: Delegate) {
     this.#autoTitle = fields.auto_title === true;
     this.isChild = fields.isChild === true;
     this.#scratch = basename(source.path) === "source.jsonl" && !fields.retain_on_disconnect;
@@ -77,6 +80,7 @@ export class PiSession {
     const { ANOTHER_PI_WEB_ALLOW_SHELL, ...piEnv } = env;
     this.#peer = new Peer([command[0], ...args, "--session-dir", dirname(source.path), "--session", source.path],
       source.cwd, frame => this.#receive(frame), onExit, { ...piEnv, PI_OFFLINE: "1", ANOTHER_PI_WEB_CHANNEL: this.#channel,
+        ANOTHER_PI_WEB_SUBAGENT: delegate && !this.isChild && !this.#scratch ? "1" : undefined,
         ANOTHER_PI_WEB_PEER_MCP: plugins ? JSON.stringify(plugins.servers) : undefined }, leaseFd);
     this.#mcp = new McpRuntime(env.PI_CODING_AGENT_DIR, source.cwd, this.#peer);
     this.#userShell = new UserShell(ANOTHER_PI_WEB_ALLOW_SHELL === "1" && !this.#scratch && !this.isChild,
@@ -127,6 +131,7 @@ export class PiSession {
   }
 
   stop() {
+    this.#cancelDelegations();
     this.#userShell.stop();
     for (const pending of this.#dialogs.values()) clearTimeout(pending.timer);
     this.#dialogs.clear();
@@ -151,6 +156,7 @@ export class PiSession {
         frame = { ...frame, turnId: this.#currentTurnId };
         break;
       case "agent_settled":
+        this.#cancelDelegations();
         this.#currentTurnId = undefined;
         this.#retrying = false;
         this.#stats = undefined;
@@ -180,6 +186,10 @@ export class PiSession {
           ({ text: str(item) || str(record(item).text), requestedMode: key === "steering" ? "steer" : "followUp", state: "queued" })));
         break;
       case "tool_execution_start":
+        if (frame.toolName === "subagent" && this.#bridge?.subagent && this.#currentTurnId &&
+            this.#delegations.size < maxControls && !this.#delegations.has(str(frame.toolCallId))) {
+          this.#delegations.set(str(frame.toolCallId), null);
+        }
         if (frame.toolName === "bash" || frame.toolName === "powershell") {
           this.#shells.set(str(frame.toolCallId), { id: `bash_${++this.#shellNumber}`,
             description: frame.toolName, startedAtMs: Date.now() });
@@ -187,6 +197,10 @@ export class PiSession {
         }
         break;
       case "tool_execution_end":
+        if (frame.toolName === "subagent") {
+          this.#delegations.get(str(frame.toolCallId))?.abort();
+          this.#delegations.delete(str(frame.toolCallId));
+        }
         if (this.#shells.delete(str(frame.toolCallId))) this.#shellEvent();
         break;
       case "thinking_level_changed":
@@ -208,13 +222,34 @@ export class PiSession {
     return { status: "ok", activeCount: sessions.length, sessions };
   }
 
+  #cancelDelegations() {
+    for (const controller of this.#delegations.values()) controller?.abort();
+    this.#delegations.clear();
+  }
+
+  async #delegate(id: string, payload: string) {
+    let value: string | undefined;
+    try {
+      const { id: callId, input } = record(JSON.parse(payload));
+      if (this.delegate && this.#ready && !this.#archived && !this.isChild && !this.#scratch &&
+          this.#bridge?.mode === "standard" && typeof callId === "string" && callId && this.#delegations.get(callId) === null) {
+        const controller = new AbortController();
+        this.#delegations.set(callId, controller);
+        value = await this.delegate(this.route, callId, input, controller.signal);
+        if (controller.signal.aborted) return;
+        this.#delegations.delete(callId);
+      }
+    } catch { /* Do not expose private channel or provider errors. */ }
+    await this.#peer.answer(value === undefined ? { id, cancelled: true } : { id, value }).catch(() => {});
+  }
+
   #ui(frame: WireObject) {
     if (this.#mcp.capture(frame)) return;
     if (frame.method === "setStatus" && frame.statusKey === this.#channel) {
       let value: WireObject;
       try { value = record(JSON.parse(str(frame.statusText))); } catch { return; }
       if (value.kind === "ready") {
-        this.#bridge = { id: str(value.id), cwd: str(value.cwd), mode: str(value.mode) };
+        this.#bridge = { id: str(value.id), cwd: str(value.cwd), mode: str(value.mode), subagent: value.subagent === true };
       } else if (value.kind === "receipt") {
         const receipt = this.#receipts.get(str(value.id));
         if (receipt) receipt.data = record(value.data);
@@ -223,6 +258,7 @@ export class PiSession {
     }
     const id = str(frame.id);
     if (!id || id.length > 200) return;
+    if (frame.method === "input" && frame.title === this.#channel) return void this.#delegate(id, str(frame.placeholder));
     const open = ["select", "confirm", "input", "editor"].includes(str(frame.method));
     if (open && !this.#ready) {
       this.#startupDialog = true;

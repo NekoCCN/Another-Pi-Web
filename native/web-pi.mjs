@@ -3,6 +3,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { subagentTool } from "./web-subagent.mjs";
 
 const readOnly = new Set(["read", "grep", "find", "ls"]);
 const settingsTag = "another-pi-web.settings";
@@ -31,13 +32,22 @@ function providerInventory(ctx) {
 }
 
 /** Workbench additions use Pi's normal tools so history and forks retain the same behavior. */
-function addTools(pi) {
+function addTools(pi, channel) {
   const names = new Set(pi.getAllTools().map(tool => tool.name));
   const local = new Set();
   function registerTool(definition) {
     pi.registerTool(definition);
     local.add(definition.name);
   }
+  if (process.env.ANOTHER_PI_WEB_SUBAGENT === "1" && !names.has(subagentTool.name)) registerTool({
+    ...subagentTool,
+    async execute(id, input, signal, _update, ctx) {
+      // The Web peer consumes this private request before it can become a dialog.
+      const value = await ctx.ui.input(channel, JSON.stringify({ id, input }), { signal });
+      if (typeof value !== "string") throw new Error("Subagent unavailable or cancelled.");
+      return { content: [{ type: "text", text: value }], details: {} };
+    },
+  });
   if (!names.has("ask_user_question")) registerTool({
     name: "ask_user_question", label: "Ask the user",
     description: "Ask one non-secret question in the workbench. Omit options for free text.",
@@ -271,7 +281,7 @@ export default function webPi(pi) {
         prompts: commands.filter(row => row.source === "prompt").map(row => row.name) }) };
   }
   pi.on("session_start", (_event, ctx) => {
-    if (!child) localTools = addTools(pi);
+    if (!child) localTools = addTools(pi, channel);
     const saved = ctx.sessionManager.getEntries().findLast(row => row.type === "custom" && row.customType === settingsTag)?.data;
     askBeforeTools = saved?.askBeforeTools === true;
     const names = new Set(pi.getAllTools().filter(tool => tool.exposure !== "hidden").map(tool => tool.name));
@@ -279,7 +289,7 @@ export default function webPi(pi) {
     if (["read", "plan", "chat"].includes(saved?.mode)) applyMode(saved.mode);
     // A fresh or reloaded child has no tool authority until the parent snapshot is applied.
     if (child) pi.setActiveTools([]);
-    post(ctx, { kind: "ready", mode, cwd: ctx.cwd, id: ctx.sessionManager.getSessionId() });
+    post(ctx, { kind: "ready", mode, cwd: ctx.cwd, id: ctx.sessionManager.getSessionId(), subagent: localTools.has(subagentTool.name) });
   });
   pi.on("session_tree", () => { if (mode !== "standard") applyMode(mode); });
   pi.on("before_agent_start", event => {

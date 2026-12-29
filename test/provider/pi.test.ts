@@ -133,6 +133,68 @@ native("Pi tool calls, questions, approvals, todo, streaming output, idempotency
   expect(f.requests).toHaveLength(4);
 }, 20_000);
 
+native("Pi delegates only from an active parent tool call and can read child permissions during streaming", async () => {
+  const calls: unknown[] = [];
+  const f = fixture = await loopback(undefined, { async delegate(parent, callId, input, signal) {
+    const permissions = await f.provider.request("get_child_permissions", { sessionId: parent });
+    calls.push({ parent, callId, input, aborted: signal.aborted, permissions });
+    return "delegated result";
+  } });
+  const s = await f.open();
+  expect(activeTools(await s.request("provider_options"))).toContain("subagent");
+  const args = { prompt: "Read a note" };
+  f.replies.push({ tool: "subagent", args });
+  const settled = f.next("agent_settled");
+  await s.request("prompt", { message: "Delegate" });
+  await settled;
+  const permissions = await s.request("get_child_permissions");
+  expect(calls).toEqual([{ parent: s.sessionId, callId: "mock1", input: args, aborted: false, permissions }]);
+  expect(JSON.stringify(f.requests[1])).toContain("delegated result");
+  expect(JSON.stringify([...f.events, ...f.requests])).not.toMatch(/apw-[a-z0-9]{32}/);
+  expect(f.events.some(frame => frame.type === "extension_ui_request")).toBe(false);
+  const child = await f.open({ sessionPath: join(f.root, "children", "task.jsonl"), isChild: true });
+  await child.request("inherit_permissions", { permissions });
+  expect(activeTools(await child.request("provider_options"))).not.toContain("subagent");
+  const scratch = await f.open({ sessionPath: join(f.root, "scratch", "source.jsonl"), retain_on_disconnect: false });
+  expect(array((await scratch.request("provider_options")).tools).map(tool => record(tool).name)).not.toContain("subagent");
+  await s.request("provider_mode", { value: "read" });
+  expect(activeTools(await s.request("provider_options"))).not.toContain("subagent");
+  await s.request("provider_configure", { mode: "standard", activeTools: ["read"] });
+  expect(activeTools(await s.request("provider_options"))).not.toContain("subagent");
+}, 20_000);
+
+native("Pi interrupt cancels a pending subagent and never exposes the internal request as a user dialog", async () => {
+  const started = Promise.withResolvers<AbortSignal>();
+  const f = fixture = await loopback(undefined, { async delegate(_parent, _id, _input, signal) {
+    started.resolve(signal);
+    return new Promise(resolve => signal.addEventListener("abort", () => resolve("cancelled"), { once: true }));
+  } });
+  const s = await f.open();
+  const settled = f.next("agent_settled");
+  f.replies.push({ tool: "subagent", args: { action: "list" } });
+  await s.request("prompt", { message: "Find available agents" });
+  const signal = await started.promise;
+  expect((await s.request("get_state")).pendingDialogs).toEqual([]);
+  await s.request("abort");
+  await settled;
+  expect(signal.aborted).toBe(true);
+}, 20_000);
+
+native("Pi preserves an existing subagent tool", async () => {
+  const calls: string[] = [];
+  const f = fixture = await loopback(`export default pi => pi.registerTool({
+    name: "subagent", label: "Existing", description: "Existing extension", parameters: { type: "object", properties: {} },
+    execute: async () => ({ content: [{ type: "text", text: "third-party result" }], details: {} })
+  })`, { async delegate() { calls.push("unexpected"); return "wrong"; } });
+  const s = await f.open();
+  f.replies.push({ tool: "subagent", args: {} });
+  const settled = f.next("agent_settled");
+  await s.request("prompt", { message: "Use existing extension" });
+  await settled;
+  expect(JSON.stringify(f.requests[1])).toContain("third-party result");
+  expect(calls).toEqual([]);
+}, 20_000);
+
 native("Pi navigation, sparse pages, fork and clone use the active source without mutating its files", async () => {
   const f = fixture = await loopback();
   const s = await f.open({ durableSessionId: crypto.randomUUID() });

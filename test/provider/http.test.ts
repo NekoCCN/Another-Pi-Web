@@ -51,6 +51,36 @@ test.skipIf(!Bun.which("pi"))("HTTP exposes real Pi sessions, settings, messages
   } finally { await app.stop(); await f.close(); }
 }, 25_000);
 
+test.skipIf(!Bun.which("pi"))("A Pi prompt can delegate without a role, gated by Web approval and recorded as a child task", async () => {
+  const f = await loopback();
+  const app = await http(f).catch(async error => { await f.close(); throw error; });
+  const { api } = app;
+  try {
+    const { session } = await api("sessions", { cwd: f.cwd });
+    const path = "sessions/" + String(record(session).id);
+    f.replies.push({ tool: "subagent", args: { prompt: "Inspect the workspace" } }, "child result", "parent result");
+    await api(path + "/actions", { action: "prompt", message: "Delegate one task" });
+    const dialog = async () => record(array(record((await api(path)).state).pendingDialogs)[0]);
+    let prompt = await dialog();
+    for (let i = 0; i < 100 && !prompt.id; i++) { await Bun.sleep(50); prompt = await dialog(); }
+    expect(prompt.method).toBe("confirm");
+    expect(prompt.id).toMatch(/^web-task:/);
+    expect(prompt.message).toContain("Inspect the workspace");
+    expect(f.requests).toHaveLength(1);
+    await api(path + "/actions", { action: "answer", requestId: prompt.id, confirmed: true });
+    for (let i = 0; i < 160 && f.requests.length < 3; i++) await Bun.sleep(50);
+    expect(f.requests).toHaveLength(3);
+    const tools = (i: number) => array(f.requests[i].tools).map(item => record(record(item).function).name);
+    expect(tools(0)).toContain("subagent");
+    expect(tools(1)).not.toContain("subagent");
+    expect(JSON.stringify(f.requests[1].messages)).toContain("Inspect the workspace");
+    expect(JSON.stringify(f.requests[2].messages)).toContain("child result");
+    expect(JSON.stringify(f.requests)).not.toMatch(/apw-[a-z0-9]{32}/);
+    const runtime = await api(path + "/native-runtime");
+    expect(array(record(runtime.tasks).rows)).toMatchObject([{ status: "completed" }]);
+  } finally { await app.stop(); await f.close(); }
+}, 25_000);
+
 test.skipIf(!Bun.which("pi"))("Real Pi through browser events answers questions, confirms tools and scopes file receipts", async () => {
   const f = await loopback();
   const app = await http(f).catch(async error => { await f.close(); throw error; });

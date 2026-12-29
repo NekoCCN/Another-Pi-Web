@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { EventEmitter, once } from "node:events";
 import { Provider } from "../../src/provider/index.ts";
+import type { Delegate } from "../../src/provider/session.ts";
 import { record, type WireObject } from "../../src/protocol.ts";
 
 type Reply = string | { tool: string; args: WireObject } | { status: number; error: string };
@@ -10,7 +11,7 @@ const extension = (name: string) => resolve(import.meta.dir, "../../native", nam
 
 /** Real Pi and a loopback-only model. Never inherit auth, proxy, startup settings or workspace files. */
 export async function loopback(extensionSource?: string, options: {
-  allowShell?: boolean; respectTrust?: boolean; thirdModel?: boolean;
+  allowShell?: boolean; respectTrust?: boolean; thirdModel?: boolean; delegate?: Delegate;
 } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "pi-integration-")));
   const profile = join(root, "pi");
@@ -74,7 +75,7 @@ export async function loopback(extensionSource?: string, options: {
   const provider = new Provider(command, cwd, event => {
     events.push(event);
     bus.emit(String(event.type), event);
-  }, () => {}, env);
+  }, () => {}, env, options.delegate);
   async function open(options: WireObject = {}) {
     const { sessionId, state } = await provider.request("open_session", { cwd, retain_on_disconnect: true, auto_title: true, ...options });
     const request = (type: string, fields: WireObject = {}) => provider.request(type, { ...fields, sessionId });
