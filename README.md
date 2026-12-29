@@ -77,8 +77,8 @@ Run `bun run npm:pack` in the checkout to build both archives. The following Lin
 
 ```sh
 cd dist/npm
-sha256sum -c another-pi-web-0.1.0.tgz.sha256 &&
-npm install --global --offline --ignore-scripts ./another-pi-web-0.1.0.tgz
+sha256sum -c another-pi-web-0.1.1.tgz.sha256 &&
+npm install --global --offline --ignore-scripts ./another-pi-web-0.1.1.tgz
 another-pi-web --version
 ```
 
@@ -88,9 +88,9 @@ Alternatively, run the bundled server directly. From the repository root, substi
 
 ```sh
 cd dist
-sha256sum -c another-pi-web-0.1.0.tar.gz.sha256 &&
-tar xzf another-pi-web-0.1.0.tar.gz &&
-ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun --no-env-file another-pi-web-0.1.0/dist/server.js
+sha256sum -c another-pi-web-0.1.1.tar.gz.sha256 &&
+tar xzf another-pi-web-0.1.1.tar.gz &&
+ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun --no-env-file another-pi-web-0.1.1/dist/server.js
 ```
 
 ## Working across sessions
@@ -142,7 +142,13 @@ JSONL downloads require a direct local connection. Import and browser recovery r
 
 ## Parallel execution
 
-Open **Subagents** with `/agents`. Give each worker a specific task, then inspect its output, send additional instructions or cancel it independently. Local workers inherit the session mode, tools and approval settings. Finish local tasks before changing permissions. Each worker can consume model quota.
+Open `/tasks` to inspect this session’s workers, including tasks started by the model. Expand a task for its model, output and conversation. You can message or cancel a live worker. In `/agents`, choose **Run a subagent** and pick the local worker or an ACP backend directly. Roles and categories are optional.
+
+In standard mode, the [Pi extension](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md) registers `subagent`. If another extension already owns that name, the Web tool uses `omo_subagent`. If both are taken, both existing tools stay in place. The **Pi plugin calls** section links supported `pi-subagents` calls in this conversation back to their messages. A background launch receipt does not establish that the child finished.
+
+To try it, ask the model to list available backends and delegate a small read-only task. Confirm the destination and prompt in the workbench. The Web tool accepts a `prompt` alone for local work or a `backend` for ACP. It also accepts `subagent_type` or `category`. Choose only one target. Set `run_in_background` to keep working while the child runs. The tool can list recent delegated tasks, query a backend's models, or use `task_id` to read output or cancel a run.
+
+Local workers inherit the session mode, tools and approval settings. Finish local tasks before changing permissions. Each worker can consume model quota.
 
 ### External agents
 
@@ -153,6 +159,16 @@ Local tasks work without configuration. To add a trusted ACP program, set `ANOTH
 ```
 
 Select the backend, role and model for the task. Check temporary overrides before dispatch. External agents run local programs with their own permission and approval policies.
+
+If you already use Extra, select `~/.omo/acp-manifest.json` under **Pi runtime → Choose ACP manifest** in the launcher. For `serve`, pass the path explicitly.
+
+```sh
+ANOTHER_PI_WEB_ACP_MANIFEST="$HOME/.omo/acp-manifest.json" another-pi-web serve
+```
+
+Open **Extensions → ACP backends** with `/extensions` to check models and sign-in status. Use `/agents` to edit **Roles and categories** or **Run a subagent**. This workbench saves overrides separately and leaves the Extra manifest untouched. Each backend uses its own login. Verification and dispatch may consume quota.
+
+For each role or category, choose **Follow backend default** to read the current model on each run, or select a fixed model from the live list. You can save a Thinking level separately. If a future model rejects it, the task stops before sending the prompt. A one-time model selection leaves the saved binding unchanged.
 
 ## Model selection and project instructions
 
