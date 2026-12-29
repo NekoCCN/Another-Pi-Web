@@ -1,14 +1,51 @@
-# Another Pi Web
+<h1 align="center">Another Pi Web</h1>
 
-在浏览器里使用本机 Pi CLI。工作台沿用 [OmO Web](https://github.com/NekoCCN/OmO-Web) 的会话栏、对话区和运行详情，通过 [Pi RPC](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/rpc-commands.md) 连接 Pi。可独立运行，无需安装 OmO。
+<p align="center"><strong>A self-hosted workspace for Pi CLI</strong><br>Resume a terminal session, compare branches, and review tool calls from a browser.</p>
 
-[快速启动](#快速启动) · [功能入口](#功能入口) · [使用 Codex 插件](docs/plugin-bridge.md) · [安装包与访问设置](packaging/npm/README.md) · [终端共享](docs/pi-terminal.md) · [测试](#开发与验证)
+<p align="center">
+  <a href="#installation"><img alt="Bun 1.3 or later" src="https://img.shields.io/badge/Bun-1.3%2B-f2ceab?style=flat-square&amp;logo=bun"></a>
+  <a href="https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent"><img alt="Tested with Pi 1.8.0" src="https://img.shields.io/badge/Pi-1.8.0-3468b5?style=flat-square"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-137c70?style=flat-square"></a>
+</p>
 
-![Another Pi Web 桌面版，展示会话列表、代码对话与工具设置](docs/screenshots/workbench.png)
+<p align="center"><a href="#installation"><strong>Quick start</strong></a> · <a href="#features">Features</a> · <a href="#contents">Contents</a> · <a href="#development">Development</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-## 快速启动
+<table align="center" width="100%">
+<tr>
+<td width="33%" align="center"><a href="#working-across-sessions"><strong>Session tree</strong></a><br>Bookmark a turn and try another branch</td>
+<td width="34%" align="center"><a href="#model-selection-and-project-instructions"><strong>Model rotation</strong></a><br>Compare browser favorites with Pi defaults</td>
+<td width="33%" align="center"><a href="#using-codex-plugins"><strong>Codex plugins</strong></a><br>Bring selected resources into one Pi session</td>
+</tr>
+</table>
 
-准备 [Bun](https://bun.com/docs/installation) 1.3 以上和 [Pi CLI](https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent)。本项目在 Linux、Bun 1.4.5 和 Pi CLI 1.8.0 下验证。官方 npm 版 Pi 1.8.0 需要 Node.js 22.19.0 或更高版本。在本仓库根目录运行以下命令。
+![Pi session list, coding conversation and tool settings](docs/screenshots/workbench.png)
+
+## Features
+
+Another Pi Web connects to the installed [Pi CLI over RPC](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/rpc-commands.md). It uses the layout and interaction patterns of [OmO Web](https://github.com/NekoCCN/OmO-Web) and runs independently of OmO.
+
+- [Session history](#working-across-sessions). Preview Pi journals by project, recover a draft, switch branches or export a complete tree.
+- [Terminal access](#workspace-selection-and-terminal-access). Follow a shared terminal in read-only mode or attach to steer a running turn.
+- [Parallel execution](#parallel-execution). Dispatch local Pi tasks or external ACP agents, inspect their output and stop individual workers.
+- [Accounts and models](#accounts-and-local-models). Sign in to supported providers, choose a model and manage a local llama.cpp router.
+- [Packages and tools](#packages-and-mcp). Review project trust, enable individual resources and control which MCP tools the model can see.
+- [Results](#files-and-interactive-results). Download artifacts, interact with forms and open a development server on a phone through a protected workspace.
+
+## Contents
+
+| Area | Sections |
+| --- | --- |
+| Getting started | [Installation](#installation) · [Local packages](#local-packages) |
+| Sessions | [History](#working-across-sessions) · [Terminal sharing](#workspace-selection-and-terminal-access) · [Commands](#messages-and-commands) · [Import and export](#journal-checks-and-recovery) |
+| Execution | [Subagents](#parallel-execution) · [ACP](#external-agents) · [Context and prompts](#model-selection-and-project-instructions) · [Accounts](#accounts-and-local-models) |
+| Extensions | [Packages and MCP](#packages-and-mcp) · [Codex plugins](#using-codex-plugins) |
+| Review | [Previews](#development-server-previews) · [Files and GenUI](#files-and-interactive-results) · [Sharing](#sharing-a-conversation) · [Mobile](#mobile-layout-and-appearance) |
+| Operations | [HTTPS](#direct-https) · [Reverse proxy](#reverse-proxy) · [Services](#service-lifecycle) · [Configuration](#configuration-reference) |
+| Contributors | [Source map](#source-map) · [HTTP and events](#http-and-events) · [Checks](#checks-and-packaging) · [Troubleshooting](#troubleshooting) |
+
+## Installation
+
+Install [Bun](https://bun.com/docs/installation) 1.3 or later and [Pi CLI](https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent). The tested Linux setup uses Bun 1.4.5 and the official Pi 1.8.0 npm package, which requires Node.js 22.19.0 or later. From the root of this checkout, run
 
 ```sh
 pi --version
@@ -16,71 +53,218 @@ bun install --frozen-lockfile
 bun run start
 ```
 
-打开 [http://127.0.0.1:4319](http://127.0.0.1:4319)，点左下角的「Pi 账号」检查登录，再选目录、新建会话。首次启动会编译前端，之后可用 `bun run serve` 复用构建。修改前端代码后重新执行 `bun run build`。
+Open [127.0.0.1:4319](http://127.0.0.1:4319), check **Pi accounts** at the bottom of the sidebar, select a workspace and start a session. Try asking Pi to identify the project's test command without changing files. Expand the tool calls to see how Pi found the answer.
 
-默认工作目录是启动目录。要操作其他项目，可在启动时指定已有的绝对路径。Linux 和 macOS 的多个路径之间用 `:`，Windows 用 `;`。
+The default workspace is the launch directory. To work on an existing project, stop the server and reuse the browser build with
 
 ```sh
-ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun run start
+ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun run serve
 ```
 
-## 功能入口
+### Local packages
 
-| 位置 | 可执行的操作 |
+Run `bun run npm:pack` in the checkout to build both archives. The following Linux commands verify and install the private launcher package from disk. Bun and Pi must still be available on the host.
+
+```sh
+cd dist/npm
+sha256sum -c another-pi-web-0.1.0.tgz.sha256 &&
+npm install --global --offline --ignore-scripts ./another-pi-web-0.1.0.tgz
+another-pi-web --version
+```
+
+From a project directory, run `another-pi-web tui` to choose the workspace and access settings. Use `another-pi-web serve` for foreground startup from environment variables. See the [launcher guide](packaging/npm/README.md) for service settings and removal.
+
+Alternatively, run the bundled server directly. From the repository root, substitute an existing workspace path in the following commands.
+
+```sh
+cd dist
+sha256sum -c another-pi-web-0.1.0.tar.gz.sha256 &&
+tar xzf another-pi-web-0.1.0.tar.gz &&
+ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun --no-env-file another-pi-web-0.1.0/dist/server.js
+```
+
+## Working across sessions
+
+The sidebar groups Pi history by working directory. Open a preview before resuming a session. The session header offers branching, copying, renaming, archiving and, where available, a handoff to the CLI.
+
+To compare two approaches to a change, open **Overview → Session tree** and bookmark the turn before the first implementation. Return to that bookmark when Pi is idle. Selecting an earlier user message can replace your draft with the original text. Edit it before sending the alternative request. An optional summary of the branch you leave calls the model and may incur charges. [Session tree and bookmarks](docs/pi-tree-models.md) describes how Pi records labels and handles concurrent changes.
+
+### Workspace selection and terminal access
+
+Web sessions start their own `pi --mode rpc` process. To share an interactive terminal on Linux, run this command in a second shell from the **exact directory** authorized in the workspace list. Replace the extension path with the absolute path to this checkout.
+
+```sh
+pi -e /absolute/path/to/Another-Pi-Web/native/web-pi-terminal.mjs
+```
+
+Both processes need the same OS user and Pi profile. Keep the extension beside `web-pi-history.mjs`. Open the live terminal list in the sidebar.
+
+- **Follow** shows recent user and assistant text. Tool output, thinking and dialogs stay in the terminal.
+- **Connect** lets you send text, steer, queue a follow-up or stop a turn. Answer native dialogs in the terminal.
+- **Disconnect** leaves the terminal and its current task running. To continue independently, wait for an idle turn and copy the session.
+
+An ordinary Pi terminal without the [sharing extension](docs/pi-terminal.md) does not participate in the workbench's journal locking. Close it before reopening or moving the same journal elsewhere.
+
+### Messages and commands
+
+Type `/` to search commands, `@` to reference a workspace file or use the paperclip to attach input. Pick a model, thinking level and mode beside the composer. While Pi works, inspect streamed output, respond to approvals, steer the current turn or queue the next request.
+
+| Command | Action |
 | --- | --- |
-| 侧栏底部的 **Pi 账号** | 查看内建 OAuth 状态、在本机授权、取消和退出。见[提供商支持列表](docs/pi-account.md) |
-| 详情 → **模型** | 筛选和切换模型，按本浏览器固定的顺序前后轮换。`/scoped-models` 可读取[Pi CLI 的轮换范围](docs/pi-tree-models.md#管理-pi-cli-的轮换范围)，复制到浏览器，或确认后保存全局规则供新会话使用 |
-| 详情 → **工具** | 选择允许的工具、处理审批、设置投递和重试、重载资源、导出 HTML。更改全局设置前会提示其影响 |
-| 工具 → **MCP 服务与工具** | `/mcp` 查看连接、工具数和[个人配置](docs/pi-mcp.md)，可启停服务、调整可见性和重连。支持符合要求的同源 HTTP 服务登录和本机退出。跨域与自定义认证请使用 Pi 终端 |
-| 工具 → **Pi 扩展包与资源** | `/packages`、`/plugins`、`/config` [注册本地包、筛选和启停包内资源](docs/pi-packages.md)。`/trust` 查看和保存[当前目录的信任决定](docs/pi-trust.md) |
-| 工具 → **历史检查与导入导出** | `/history-check`、`/import` 和 `/export` 可检查日志、导入独立副本、[导出分支或整棵会话树](docs/pi-history.md) |
-| 工具 → **llama.cpp** | `/llama` 使用 Pi 配置的[本机模型路由](docs/pi-local.md)，可加载、卸载、同步、下载和暂停 |
-| 工具 → **分享对话正文** | `/share` 先生成可编辑的文字副本，选择复制、下载、系统分享或[发布非公开 Gist](docs/pi-local.md#分享前先检查正文)。`/bug` 和 `/debug` 生成本机诊断 ZIP |
-| 详情 → **扩展** | `/codex-plugins` 或 `/plugin-bridge` [预览、插入草稿或在新会话使用 Codex 技能、模板与兼容 MCP](docs/plugin-bridge.md)。`/changelog` 查看已安装 Pi 的更新日志 |
-| 工具 → **技能** 和 **提示模板** | 用 `/skills` 和 `/templates` 浏览 Pi 返回的条目。点选名称将调用命令插入草稿开头，发送前可编辑 |
-| 详情 → **概览** | 浏览[会话树、书签和分支](docs/pi-tree-models.md)，选择节点恢复草稿或切换分支。可选的分支摘要会调用模型 |
-| 输入框 → **队列** | 用 `/queue` 在概览中查看排队输入，`/retry` 打开投递与重试设置 |
-| 侧栏 → **会话管理** | 按项目预览并管理原生历史。移除日志会保留本机副本，详见[记录恢复与占用检查](docs/pi-history.md) |
-| 侧栏 → **实时 / 跟随** | 只读查看，或连接[明确共享的 Pi 终端](docs/pi-terminal.md)进行投递、停止、分支和断开 |
-| 对话区和输入框 | 查看流式回复、工具结果和审批，选择模型、思考档位和模式，发送、转向、排队或停止。用 `@` 引用文件，回形针上传附件，`/` 查找命令 |
-| 详情 → **子代理** | 创建子任务、查看输出、追加指令或中止。本机子任务沿用当前会话的模式、工具和审批设置。更改权限前请结束本机子任务 |
-| 详情 → **待办** | 查看会话实际报告的任务、状态和历史 |
-| 输入框 → **提示词库** | 编辑并启用项目说明，按需插入草稿，或在首轮、压缩后及每次普通输入时附加 |
-| 输入框下方与 **概览** | 查看上下文、缓存和用量，预览或设置模型压缩阈值。统计内容取决于模型与 CLI 的回执 |
-| 会话标题栏 | 新建分支、复制会话、重命名、归档，或在可用时交回本机 CLI |
+| `/help` · `/keybindings` | Browse Web commands and keyboard shortcuts |
+| `/tools` · `/mode` | Review allowed tools, approvals and session mode |
+| `/queue` · `/retry` | Inspect pending input and adjust delivery and retry settings |
+| `/skills` · `/templates` | Insert an invocation at the start of a draft for review |
+| `/extensions` · `/reload` | Inspect loaded resources or request a reload |
+| `/tasks` · `/todo` | Inspect reported work, status and history |
+| `/quit` · `/exit` | Confirm closing an idle session while keeping its history and the server running |
 
-<details>
-<summary>手机深色界面与交互式内容示例</summary>
+When stopping a Web turn, the workbench asks Pi to [return queued messages](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/rpc-commands.md#clear_queue). Append any returned text to the draft before refreshing the page. Reattach images manually.
 
-<img src="docs/screenshots/mobile.png" width="320" alt="手机端的 Pi 模型提供商界面">
-<img src="docs/screenshots/model-scope.png" width="320" alt="手机端查看本会话轮换范围并编辑 Pi 全局规则">
+### Journal checks and recovery
 
-截图使用隔离的测试配置、真实 Pi CLI 和本机模拟模型响应。工作台支持文件交付、[交互表单](docs/genui-examples.json)、[关系图](docs/genui-relations.json) 和[练习](docs/genui-practice.json)。受保护的实例还可打开本机开发服务预览。
+- `/history-check` compares the idle session's Pi v3 JSONL journal with the RPC entries. It reports inconsistencies without rewriting the file.
+- `/export` saves HTML or downloads JSONL for the current branch or the entire tree. Raw journals may include abandoned branches, prompts, secrets and tool results.
+- `/import` checks a trusted journal against the exact working directory and creates a copy with a new ID after confirmation. Refresh CLI history to open it.
+- Removing a CLI record moves the idle journal to a local quarantine directory. It still takes disk space. Recovery from the session overview keeps the backup.
 
-</details>
+JSONL downloads require a direct local connection. Import and browser recovery require compatible Linux x64, glibc and filesystem support. Review [journal limits and manual recovery](docs/pi-history.md) before moving records.
 
-## 配置与限制
+## Parallel execution
 
-- `/quit` 和 `/exit` 确认后关闭当前空闲会话，保留历史和工作台服务。
-- 默认启动 `pi --mode rpc`。独立终端须显式加载 `native/web-pi-terminal.mjs` 才能被工作台发现。未加载的进程不参与互斥，请勿同时写入或移走同一日志。
-- 仅本机直连、前台启动且官方 npm 版 Pi 1.8.0 通过校验时开放账号管理。9 个内建 OAuth 提供商中，GitHub Copilot、Kimi Code、Meta、OpenAI Codex、OpenRouter 和 xAI 可从网页开始授权。其余登录方式和自定义凭据请在 Pi 中管理。退出影响共用同一配置的所有会话。
-- `/login`、`/models`、`/tools`、`/export` 和 `/reload` 有对应界面。`/theme` 设置网页外观与语言，`/keybindings` 查看网页快捷键。直接运行 Shell 默认关闭，需要时查阅[前台启动设置](packaging/npm/README.md)。
-- 停止时工作台会先请求 Pi [清空队列并返回消息](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/rpc-commands.md#clear_queue)。点「退回的消息」可把文字追加到草稿。退回列表只保留在当前页面，刷新前请处理，图片需重新附加。
-- Pi 的工具设置只约束直接提供给模型的工具。扩展可执行本机代码，请只加载可信扩展。Pi 不提供操作系统级的沙箱隔离。
-- 工作台状态默认保存在 `~/.another-pi-web`，可通过 `ANOTHER_PI_WEB_DATA` 改写。CLI 的配置和历史优先取 `ANOTHER_PI_WEB_CLI_AGENT_DIR`，随后为 `PI_CODING_AGENT_DIR`，最后为 `~/.pi/agent`。工作台访问密码与模型账号分别管理。
-- 默认只监听本机。获准访问的人可以操作工作目录并调用本机工具。远程访问前请配置[密码和 HTTPS](packaging/npm/README.md#访问保护)。不要把未受保护的服务直接暴露到网络。
+Open **Subagents** with `/agents`. Give each worker a specific task, then inspect its output, send additional instructions or cancel it independently. Local workers inherit the session mode, tools and approval settings. Finish local tasks before changing permissions. Each worker can consume model quota.
 
-### 可选的外部代理
+### External agents
 
-未配置 ACP 时可使用本机子任务。只在信任相应程序时，将 `ANOTHER_PI_WEB_ACP_MANIFEST` 设为私有 JSON 文件的绝对路径，使用实际程序路径及其 ACP 启动参数。
+Local tasks work without configuration. To add a trusted ACP program, set `ANOTHER_PI_WEB_ACP_MANIFEST` to the absolute path of a private JSON file. Replace the example executable and arguments with the actual ACP command.
 
 ```json
 { "version": 1, "roles": { "external-demo": { "command": "/absolute/path/to/agent", "args": ["--acp"] } } }
 ```
 
-清单指定可在本机执行的程序。在工作台里选择已配置的后端、角色、模型和临时覆盖项。外部 ACP 程序有自己的权限和审批规则，请在启动前核对。子任务会独立消耗模型额度。
+Select the backend, role and model for the task. Check temporary overrides before dispatch. External agents run local programs with their own permission and approval policies.
 
-## 开发与验证
+## Model selection and project instructions
+
+Use `/models` to filter available models and pin a rotation order for this browser. Open `/scoped-models` to compare it with the models Pi resolved for this session. Copy that list into the browser or explicitly save global rules for **new** sessions. Existing sessions keep their scope. Review [wildcard and thinking-level behavior](docs/pi-tree-models.md) before replacing a rule.
+
+Open the **Prompt library** with `/prompts` to save project instructions. Insert them manually, apply them on the first turn and after compaction, or attach them to each ordinary input. Use `/context` to review compaction thresholds and `/status` to inspect reported usage and cache statistics. Availability depends on the model and CLI.
+
+### Accounts and local models
+
+Use **Pi accounts** or `/login` from a direct, local foreground instance with a verified official npm installation of Pi 1.8.0. Start or cancel authorization for GitHub Copilot, Kimi Code, Meta, OpenAI Codex, OpenRouter or xAI. Manage other providers and custom credentials in Pi. Signing out with `/logout` affects sessions sharing that profile. See [provider support](docs/pi-account.md).
+
+Open `/llama` to query Pi's configured loopback llama.cpp router. Load or unload a model, download a repository, pause a download or sync the model list. Changes affect other clients using that router. See [local model controls](docs/pi-local.md) for supported operations.
+
+## Packages and MCP
+
+1. Review the project code and use `/trust` to check or save the [trust decision](docs/pi-trust.md) for the current directory.
+2. Open `/packages`, `/plugins` or `/config` to filter extensions, skills, templates and themes by source. To register a [local Pi package](docs/pi-packages.md), place it under the Pi profile's `packages/` directory. Registration initially disables all its resources.
+3. Enable the resources you need, then use `/reload` or start another session. Loading enabled extensions can execute code and install dependencies. Pi tool selection does not provide an OS sandbox.
+
+Use `/mcp` to inspect connections and tool counts, reconnect eligible servers or change a server's personal defaults. Check individual overrides before relying on a visibility change. Supported same-origin HTTP setups offer OAuth sign-in and local sign-out. Use the Pi terminal for cross-origin authorization, custom credentials or new servers. See [MCP settings](docs/pi-mcp.md).
+
+### Using Codex plugins
+
+Open **Extensions → Browse Codex plugins** or enter `/codex-plugins` or `/plugin-bridge` on a direct local foreground instance. The [plugin bridge](docs/plugin-bridge.md) reads the selected Codex profile and cached plugins.
+
+- For one request, preview a skill or fill in template arguments and append the expanded text to your draft. Nothing is sent automatically.
+- For repeated use, select up to 24 resources, review their origins and invocation names and confirm a new session in the same directory. Reopening history requires selecting the resources again.
+- Manual-only skills remain manual. Only compatible credential-free HTTPS or loopback HTTP MCP endpoints can transfer. Tokens, headers, launch commands, Codex hooks and apps stay with Codex.
+
+## Development server previews
+
+On a password-protected instance, ask Pi to use `send_link` with a URL reachable from the host, such as `http://127.0.0.1:5173/settings`. Open the resulting preview from the conversation on a second device. The development server can keep listening on loopback.
+
+### Origin grants and expiration
+
+A preview grants access to the target origin, including other paths on that origin. Only share trusted servers. To limit destinations, set `ANOTHER_PI_WEB_LINK_ORIGINS` to a comma-separated list of canonical HTTP origins on IPv4 loopback or private addresses, without paths or trailing slashes.
+
+Links expire after 30 minutes of inactivity or eight hours total. Up to five previews can be active per session and 20 per server.
+
+## Files and interactive results
+
+Ask Pi to use `send_file` for a downloadable snapshot of a workspace file. PNG, JPEG, GIF and WebP also preview inline. For interactive results, the `render_genui` tool can present [forms](docs/genui-examples.json), [relationship diagrams](docs/genui-relations.json), [practice exercises](docs/genui-practice.json) and [other diagrams](docs/genui-diagrams.json).
+
+### Sharing a conversation
+
+Use `/share` to prepare editable Markdown from the current branch's user and assistant text. Remove sensitive content before copying, downloading or using the system share sheet. A local foreground instance can also verify the signed-in GitHub account through `gh` and publish the reviewed text after you type `GIST` and confirm. **Anyone with a secret Gist link can read it.** See [sharing and diagnostics](docs/pi-local.md).
+
+## Mobile layout and appearance
+
+Open `/theme` to choose English or Simplified Chinese, adjust light and dark appearance or select **Browse Pi themes**. Preview a supported static JSON theme in both modes before applying its palette to this browser. Select a built-in palette to reset it. Applying colors leaves the terminal configuration unchanged.
+
+<p align="center">
+  <img src="docs/screenshots/mobile.png" width="320" alt="Pi model providers on a phone in dark mode">
+  <img src="docs/screenshots/model-scope.png" width="320" alt="Current model scope and global rotation rules on a phone">
+</p>
+
+Screenshots use an isolated profile, the real Pi CLI and model responses from a local test server.
+
+## Deployment
+
+Anyone with workspace access can read sessions and invoke local tools. Keep the default loopback listener for personal use. Before connecting remotely, set a password and configure HTTPS. The browser password is independent of Pi provider credentials.
+
+### Direct HTTPS
+
+The [launcher](packaging/npm/README.md) can create a self-signed certificate with OpenSSL 1.1.1 or later. For an existing PEM certificate, use the following example with your own interface address, hostname and file paths. The certificate must cover the hostname and the origin must match the fixed port.
+
+```sh
+another-pi-web password-file "$HOME/.another-pi-web-password"
+ANOTHER_PI_WEB_PASSWORD_FILE="$HOME/.another-pi-web-password" \
+ANOTHER_PI_WEB_HOST=192.168.1.20 \
+ANOTHER_PI_WEB_ORIGIN=https://pi.example.com:4319 \
+ANOTHER_PI_WEB_TLS_CERT=/path/to/cert.pem \
+ANOTHER_PI_WEB_TLS_KEY=/path/to/key.pem \
+another-pi-web serve
+```
+
+### Reverse proxy
+
+For TLS termination at a reverse proxy, keep the upstream on loopback, set `ANOTHER_PI_WEB_PASSWORD_FILE` and set `ANOTHER_PI_WEB_PROXY_ORIGIN` to the public HTTPS origin, such as `https://pi.example.com`. Preserve the browser's Host header and disable buffering for the event stream. Keep account management and direct shell access on the local foreground instance.
+
+### Service lifecycle
+
+Stop the foreground server before registering a service on the same port. Linux uses a systemd user unit and Windows uses a scheduled task for the current user. Services read saved launcher settings when they start.
+
+```sh
+another-pi-web service register
+another-pi-web service status
+```
+
+Use `start`, `stop` and `restart` as needed. Run `another-pi-web service unregister` before uninstalling the launcher.
+
+### Configuration reference
+
+| Variable | Purpose |
+| --- | --- |
+| `ANOTHER_PI_WEB_BIN` | Pi executable or JavaScript entry point. Defaults to `pi` on PATH |
+| `ANOTHER_PI_WEB_CLI_AGENT_DIR` | Pi profile. Falls back to `PI_CODING_AGENT_DIR`, then `~/.pi/agent` |
+| `ANOTHER_PI_WEB_DATA` | Workbench data. Defaults to `~/.another-pi-web` |
+| `ANOTHER_PI_WEB_WORKSPACES` | Project paths separated by `:` on Linux and macOS or `;` on Windows |
+| `ANOTHER_PI_WEB_HOST` · `ANOTHER_PI_WEB_PORT` | Defaults to `127.0.0.1:4319`. HTTP accepts port `0` for automatic assignment |
+| `ANOTHER_PI_WEB_LANG` | Launcher and server language, `en` or `zh-CN` |
+| `ANOTHER_PI_WEB_ALLOW_SHELL` | Direct shell access is off by default. Set to `1` only for a trusted, direct local foreground instance |
+| `ANOTHER_PI_WEB_ATTACHMENT_QUOTA_BYTES` | Positive integer limiting attachment storage |
+| `ANOTHER_PI_WEB_ACP_MANIFEST` | Private JSON file describing trusted external agents |
+
+## Development
+
+### Source map
+
+| Path | Responsibility |
+| --- | --- |
+| [src/main.ts](src/main.ts) · [src/server.ts](src/server.ts) | Startup, workspaces, HTTP routes and events |
+| [src/provider/](src/provider/) · [native/](native/) | Pi RPC, journal handling and companion extensions |
+| [src/orchestration/](src/orchestration/) | Agent execution and ACP integration |
+| [src/web/](src/web/) · [public/](public/) | Browser controls, layout and assets |
+| [packaging/npm/](packaging/npm/) | Launcher, access settings and service management |
+
+### HTTP and events
+
+The browser initializes via `/api/bootstrap`, lists sessions through `/api/sessions` and receives server-sent events from `/api/events`. See [protocol definitions](src/protocol.ts) and [command ownership](src/command-ownership.ts) when adding a Web control. Review [DESIGN.md](DESIGN.md) for interaction conventions.
+
+### Checks and packaging
 
 ```sh
 bun run check
@@ -89,7 +273,17 @@ bun run test
 bun run npm:pack
 ```
 
-- `check` 运行 TypeScript 检查。`verify:native` 检查 CLI、HTTP 和浏览器集成。`test` 先构建前端，再运行全套测试。真实 CLI、浏览器和特定操作系统的用例需要相应环境。见[验证说明](docs/VERIFY.md)。
-- `npm:pack` 在 `dist/` 和 `dist/npm/` 输出可独立运行的归档、离线安装包和 SHA-256 校验文件。命令不会发布到 npm。安装后可运行 `another-pi-web tui`。
+Rebuild changed browser assets with `bun run build` before using `bun run serve`. The native checks cover Pi, HTTP and browser integration. The full test command builds first. See the [verification guide](docs/VERIFY.md) for real CLI, Chrome, TLS and platform-specific prerequisites. Packaging writes archives and SHA-256 files under `dist/` and `dist/npm/` without publishing them.
 
-设计和交互约定见 [DESIGN.md](DESIGN.md)。本项目基于 OmO Web 的 MIT 许可代码，保留原作者声明，见 [LICENSE](LICENSE)。
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Pi is missing or the wrong version starts | Run `pi --version` in the server's environment and check `ANOTHER_PI_WEB_BIN`. Use `/changelog` for the installed official package's release notes |
+| History or a shared terminal is missing | Match the exact project path and Pi profile. Confirm the terminal loaded the sharing extension |
+| A journal is busy | Finish the active turn and close other writers. Do not remove locks while Pi is running |
+| Account changes or plugin loading are unavailable | Use a direct local connection to a manually started instance and check the installation requirements |
+| A preview is unavailable | Check password protection, the origin list, link expiration and reachability from the host |
+| A turn failed | Use `/bug` or `/debug` to download a local ZIP. Optional raw logs may contain sensitive data. Inspect the archive before sharing |
+
+Based on [OmO Web](https://github.com/NekoCCN/OmO-Web). Original notices are retained under the [MIT license](LICENSE).
