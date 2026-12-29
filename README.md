@@ -3,6 +3,7 @@
 <p align="center"><strong>A self-hosted workspace for Pi CLI</strong><br>Resume a terminal session, compare branches, and review tool calls from a browser.</p>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/another-pi-web"><img alt="npm" src="https://img.shields.io/npm/v/another-pi-web?style=flat-square&amp;logo=npm&amp;color=cb3837"></a>
   <a href="#installation"><img alt="Bun 1.3 or later" src="https://img.shields.io/badge/Bun-1.3%2B-f2ceab?style=flat-square&amp;logo=bun"></a>
   <a href="https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent"><img alt="Tested with Pi 1.8.0" src="https://img.shields.io/badge/Pi-1.8.0-3468b5?style=flat-square"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-137c70?style=flat-square"></a>
@@ -45,7 +46,14 @@ Another Pi Web connects to the installed [Pi CLI over RPC](https://github.com/ea
 
 ## Installation
 
-Install [Bun](https://bun.com/docs/installation) 1.3 or later and [Pi CLI](https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent). The tested Linux setup uses Bun 1.4.5 and the official Pi 1.8.0 npm package, which requires Node.js 22.19.0 or later. Clone this repository and start the workbench from its root directory.
+Install [Bun](https://bun.com/docs/installation) 1.3 or later and [Pi CLI](https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent). The tested Linux setup uses Bun 1.4.5 and the official Pi 1.8.0 npm package, which requires Node.js 22.19.0 or later. With Node.js 18 or later, install the launcher and run it from your project directory.
+
+```sh
+npm install -g another-pi-web
+another-pi-web
+```
+
+### From source
 
 ```sh
 pi --version
