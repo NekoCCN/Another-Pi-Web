@@ -3084,7 +3084,8 @@ function syncAcpEntries(view: View | undefined): void {
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: "center" });
     return true;
-  });
+  }, view && nativeProvider ? (callId, index, signal) =>
+    api.request(`${sessionPath(view.session.id)}/provider-actions`, { action: "piChildTranscript", callId, index }, signal) : undefined);
   acpNative.sync(inspector.open && extraSession(view) && tab && !peekDetails ? {
     sessionId: view.session.id, viewKey: view, tab, availability: extensionAvailability(view),
   } : undefined);

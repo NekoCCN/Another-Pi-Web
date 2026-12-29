@@ -12,6 +12,7 @@ import { inspectJsonl } from "./jsonl.ts";
 import type { McpView } from "./controls.ts";
 import { McpRuntime } from "./mcp.ts";
 import { Peer } from "./peer.ts";
+import { PiWorkflow } from "./pi-workflow.ts";
 import { projectShellMessage, UserShell } from "./shell.ts";
 import { PartialMessage } from "./stream.ts";
 
@@ -42,6 +43,7 @@ export class PiSession {
   readonly #userShell: UserShell;
   #userShellRow?: WireObject;
   readonly #partial = new PartialMessage();
+  readonly #workflow?: PiWorkflow;
   #bridge?: { cwd: string; id: string; mode: string; subagent?: string };
   #treeBusy = false;
   #stats?: Promise<WireObject>;
@@ -67,6 +69,9 @@ export class PiSession {
     this.#autoTitle = fields.auto_title === true;
     this.isChild = fields.isChild === true;
     this.#scratch = basename(source.path) === "source.jsonl" && !fields.retain_on_disconnect;
+    if (!this.#scratch && !this.isChild && env.PI_CODING_AGENT_DIR) {
+      this.#workflow = new PiWorkflow(env.PI_CODING_AGENT_DIR, source);
+    }
     const args = [...command.slice(1)];
     for (const path of plugins?.skills ?? []) args.push("--skill", path);
     for (const path of plugins?.prompts ?? []) args.push("--prompt-template", path);
@@ -143,6 +148,7 @@ export class PiSession {
   }
 
   #receive(frame: WireObject) {
+    if (this.#currentTurnId && this.#bridge?.subagent !== "subagent") this.#workflow?.observe(frame);
     switch (frame.type) {
       case "extension_ui_request": return this.#ui(frame);
       case "extension_error":
@@ -401,6 +407,7 @@ export class PiSession {
     const parsed = providerControl.safeParse(fields);
     if (!parsed.success) throw new WebError(400, "invalid_input", "Pi 操作无效。");
     const { action } = parsed.data;
+    if (action === "piChildTranscript") return this.#workflow?.read(parsed.data.callId, parsed.data.index) ?? { entries: [] };
     if (action === "bash") return this.#userShell.start(parsed.data, () =>
       Promise.all([this.#state(), this.#extension("inspect")]));
     if (action === "abortBash") return this.#userShell.cancel(parsed.data);

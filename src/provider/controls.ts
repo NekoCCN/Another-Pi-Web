@@ -128,6 +128,7 @@ export const llamaResult = z.object({
 });
 
 export const providerControl = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("piChildTranscript"), callId: z.string().min(1).max(256), index: z.int().min(0).max(31) }),
   z.strictObject({ action: z.literal("report"), confirmed: z.literal(true), includeDetails: z.boolean(),
     reason: z.string().trim().max(2000).regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/u) }),
   z.strictObject({ action: z.literal("bookmark"), targetId: entryId, expectedLeafId: entryId.nullable(), label: bookmarkText.nullable() }),

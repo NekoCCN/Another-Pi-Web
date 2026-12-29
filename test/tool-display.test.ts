@@ -34,7 +34,8 @@ async function waitFor(browser: Bun.WebView, expression: string): Promise<void> 
   })`);
 }
 
-async function withWorkbench(width: number, messages: readonly Wire[], run: (browser: Bun.WebView, emit: (event: Wire) => void) => Promise<void>, locale?: "en", strictCsp = false) {
+async function withWorkbench(width: number, messages: readonly Wire[], run: (browser: Bun.WebView, emit: (event: Wire) => void) => Promise<void>,
+  locale?: "en", strictCsp = false, provider?: (body: Wire) => Wire) {
   const bundle = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser" });
   const script = bundle.outputs[0];
   if (!bundle.success || !script) throw new Error("Could not bundle the workbench browser fixture");
@@ -62,7 +63,7 @@ async function withWorkbench(width: number, messages: readonly Wire[], run: (bro
         return await stylesheet.exists() ? new Response(stylesheet) : new Response(null, { status: 404 });
       },
       "/app.js": () => new Response(script),
-      "/api/bootstrap": Response.json({ sessions: [session], workspaces: [session.cwd], engine: { online: true } }),
+      "/api/bootstrap": Response.json({ sessions: [session], workspaces: [session.cwd], engine: { online: true }, provider: provider ? "pi" : undefined }),
       "/api/cli-history": Response.json({ available: true, sessions: [] }),
       "/api/events": () => new Response(new ReadableStream<string>({
         start(controller) { events = controller; controller.enqueue(": fixture\n\n"); },
@@ -70,6 +71,8 @@ async function withWorkbench(width: number, messages: readonly Wire[], run: (bro
       }).pipeThrough(new TextEncoderStream()), { headers: { "Content-Type": "text/event-stream" } }),
       [`/api/sessions/${session.id}`]: () => Response.json({ session, messages, state: {} }),
       [`/api/sessions/${session.id}/options`]: Response.json({}),
+      [`/api/sessions/${session.id}/provider-actions`]: async (request: Request) =>
+        provider ? Response.json(provider(await request.json() as Wire)) : new Response(null, { status: 404 }),
     },
   });
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width, height: width < 760 ? 844 : 900 });
@@ -996,6 +999,43 @@ browserTest("Parallel Pi plugin updates keep sibling results and open tool cards
       ${cards}[1].textContent.includes("Alpha"), card.innerText.includes("Bravo")]`)).toEqual([true,true,false,false]);
   });
 });
+
+browserTest("Pi workflow readers poll only expanded siblings and discard results on closing", async () => {
+  const tasks = [0, 1].map(i => ({ agent: "delegate", task: "private-task-" + i }));
+  const event = { toolCallId: "batch", toolName: "subagent", args: { tasks, async: false } };
+  const children = tasks.map((task, i) => ({ childId: "task-" + (i + 1), agent: task.agent, state: "running" }));
+  const reads: Wire[] = [];
+  const counts = [0, 0];
+  await withWorkbench(320, [{ role: "user", content: "test" }], async (browser, emit) => {
+    await browser.click("#details-button");
+    await browser.click("#runtime-open-subagents");
+    emit(browserEvent({ type: "tool_execution_start", ...event })!);
+    emit(browserEvent({ ...event, type: "tool_execution_update", partialResult: { details: { mode: "workflow",
+      runId: "batch", results: [], workflowChildren: { version: 1, parentToolCallId: "batch", workflowRunId: "batch", children } } } })!);
+    const cards = "document.querySelectorAll('#pi-subagent-runs details')";
+    await waitFor(browser, cards + ".length === 2");
+    expect(reads).toEqual([]);
+    await browser.evaluate(`${cards}[0].open = true`);
+    await waitFor(browser, cards + "[0].innerText.includes('Result 0')");
+    expect(reads[0]).toEqual({ action: "piChildTranscript", index: 0, callId: "batch" });
+    expect(counts[1]).toBe(0);
+    await browser.evaluate(`${cards}[1].open = true`);
+    await waitFor(browser, cards + "[1].innerText.includes('Result 1')");
+    expect(await browser.evaluate(`[${cards}[0].innerText.includes('工具调用 · bash'),
+      ${cards}[1].innerText.includes('Result 0'), ${cards}[0].innerText.includes('Task 1'),
+      ${cards}[1].scrollWidth <= ${cards}[1].clientWidth]`)).toEqual([true, false, false, true]);
+    await browser.evaluate(`${cards}.forEach(card => card.open = false)`);
+    await waitFor(browser, "Array.from(" + cards + ").every(card => !card.textContent.includes('Result'))");
+    const before = reads.length;
+    await Bun.sleep(1000);
+    expect(reads.length).toBe(before);
+  }, undefined, true, body => {
+    reads.push(body);
+    const i = Number(body.index);
+    return { entries: [{ role: "user", text: "Task " + i }, { role: "toolCall", tool: "bash", text: "echo " + i },
+      ...(++counts[i] > 1 ? [{ role: "toolResult", tool: "bash", text: "Result " + i }] : [])] };
+  });
+}, 12_000);
 
 browserTest("Category rows expose only recognized operations and reserve the Bash command for the open terminal", async () => {
   const payloads = [

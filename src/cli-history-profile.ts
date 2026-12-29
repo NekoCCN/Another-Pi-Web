@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import type { BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { applyContextReplacement, quarantineName } from "./cli-history.ts";
 import { fileStamp, hasFsCode, historyStoreKey, nodeKey, owned, ownedDirectory, sessionDirName, validHistoryId } from "./cli-history-identity.ts";
 import { record } from "./protocol.ts";
@@ -128,6 +128,45 @@ async function withJournal<T>(location: { readonly path: string; readonly pinned
     if (!hasFsCode(error)) throw error;
     return undefined;
   }
+}
+
+// The only ancestor is the server's already-open PiSession. Never resolve a
+// path from tool arguments, workflow details or a browser request.
+export async function readPiWorkflowJournal(profile: string, source: { path: string; id: string; cwd: string }, runId: string, started: number) {
+  if (!linux || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(runId) ||
+      !source.path.endsWith(".jsonl") || source.path !== resolve(source.path)) return;
+  const store = await historyProfileStore(profile);
+  if (!store || dirname(source.path) !== join(store.base.path, sessionDirName(source.cwd))) return;
+  const bucket = await canonicalDirectory(dirname(source.path));
+  if (!bucket || bucket.info.dev !== store.base.info.dev) return;
+  const device = bucket.info.dev;
+  return pinnedDirectory(bucket, root => withJournal({
+    path: source.path, pinnedPath: join(root, basename(source.path)), device,
+  }, async (parent, parentInfo) => {
+    const header = jsonRecord((await readWindow(parent, 0, HEADER_BYTES)).split("\n", 1)[0]);
+    if (header.type !== "session" || header.version !== 3 || header.id !== source.id || header.cwd !== source.cwd) return;
+    const tree = await canonicalDirectory(source.path.slice(0, -6));
+    const run = tree && await canonicalDirectory(join(tree.path, runId));
+    const slot = run && await canonicalDirectory(join(run.path, "run-0"));
+    if (!tree || !run || !slot || tree.info.dev !== device || run.info.dev !== device || slot.info.dev !== device) return;
+    const data = await pinnedDirectory(slot, pinned => withJournal({
+      path: join(slot.path, "session.jsonl"), pinnedPath: join(pinned, "session.jsonl"), device,
+    }, async (handle, info) => {
+      if (Number(info.birthtimeMs) < started - 2000 || info.size > BigInt(JOURNAL_SCAN_MAX_BYTES)) return;
+      const size = Number(info.size), window = 256 * 1024;
+      const head = await readWindow(handle, 0, Math.min(size, window));
+      const first = jsonRecord(head.split("\n", 1)[0]);
+      if (first.type !== "session" || first.version !== 3 || first.parentSession !== source.path ||
+          first.cwd !== source.cwd || typeof first.id !== "string" || first.id === source.id ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(first.id) ||
+          typeof first.timestamp !== "string" || !(Date.parse(first.timestamp) >= started - 2000)) return;
+      const tail = size <= window ? head : await readWindow(handle, size - window, window);
+      const key = [bucket.key, nodeKey(parentInfo), tree.key, run.key, slot.key, nodeKey(info), first.id].join("/");
+      return { key, head, tail, truncated: size > window };
+    }));
+    if (data && await canonicalDirectory(tree.path, tree.key) && await canonicalDirectory(run.path, run.key) &&
+        (await historyProfileStore(profile))?.profileKey === store.profileKey) return data;
+  }));
 }
 
 /** Scan only two levels below the selected profile; the recorded cwd is data,

@@ -1545,7 +1545,8 @@ export class Sessions {
     };
     await this.#requireRowWorkspace(row);
     check();
-    const write = method !== "provider_options" && !(method === "provider_scope" && fields.action === "scopeRead");
+    const write = method !== "provider_options" && !(method === "provider_scope" && fields.action === "scopeRead") &&
+      !(method === "provider_action" && fields.action === "piChildTranscript");
     if (write && (this.#extensionCommands.has(id) || this.#modelWrites.has(id) ||
         (live.runtime && this.#treeWrites.get(live.runtime)?.pending))) throw extensionBusy();
     if (write && (method === "provider_configure" || method === "provider_scope" || ["bash", "bookmark", "cycleModel", "cycleThinking", "reload", "llama", "report"].includes(String(fields.action)))) {
