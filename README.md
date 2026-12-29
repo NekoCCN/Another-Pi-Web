@@ -45,10 +45,12 @@ Another Pi Web connects to the installed [Pi CLI over RPC](https://github.com/ea
 
 ## Installation
 
-Install [Bun](https://bun.com/docs/installation) 1.3 or later and [Pi CLI](https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent). The tested Linux setup uses Bun 1.4.5 and the official Pi 1.8.0 npm package, which requires Node.js 22.19.0 or later. From the root of this checkout, run
+Install [Bun](https://bun.com/docs/installation) 1.3 or later and [Pi CLI](https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent). The tested Linux setup uses Bun 1.4.5 and the official Pi 1.8.0 npm package, which requires Node.js 22.19.0 or later. Clone this repository and start the workbench from its root directory.
 
 ```sh
 pi --version
+git clone https://github.com/NekoCCN/Another-Pi-Web.git
+cd Another-Pi-Web
 bun install --frozen-lockfile
 bun run start
 ```
@@ -63,7 +65,7 @@ ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun run serve
 
 ### Local packages
 
-Run `bun run npm:pack` in the checkout to build both archives. The following Linux commands verify and install the private launcher package from disk. Bun and Pi must still be available on the host.
+Run `bun run npm:pack` in the checkout to build both archives. The following Linux commands verify and install the launcher package from disk. Bun and Pi must still be available on the host.
 
 ```sh
 cd dist/npm
