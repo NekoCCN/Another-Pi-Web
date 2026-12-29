@@ -8,7 +8,7 @@ import { webAsset, webAssetPaths } from "../src/web-assets.ts";
 test("release and npm packages ship the same private Native extensions", async () => {
   const nativeFiles = [
     "web-genui.mjs", "web-genui-schema.mjs", "web-genui-v2.mjs", "web-genui-v2-schema.mjs",
-    "web-genui-v2-fallback.mjs", "web-send-file.mjs", "web-pi.mjs", "web-pi-history.mjs", "web-pi-account.mjs",
+    "web-genui-v2-fallback.mjs", "web-send-file.mjs", "web-subagent.mjs", "web-pi.mjs", "web-pi-history.mjs", "web-pi-account.mjs",
     "web-pi-packages.mjs", "web-pi-palette.mjs", "web-pi-mcp.mjs", "web-pi-mcp-auth.mjs", "web-pi-trust.mjs", "web-pi-terminal.mjs",
   ];
   const root = await mkdtemp(join(tmpdir(), "another-pi-web-send-file-pack-"));
