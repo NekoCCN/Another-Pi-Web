@@ -77,8 +77,8 @@ Run `bun run npm:pack` in the checkout to build both archives. The following Lin
 
 ```sh
 cd dist/npm
-sha256sum -c another-pi-web-0.1.1.tgz.sha256 &&
-npm install --global --offline --ignore-scripts ./another-pi-web-0.1.1.tgz
+sha256sum -c another-pi-web-0.1.2.tgz.sha256 &&
+npm install --global --offline --ignore-scripts ./another-pi-web-0.1.2.tgz
 another-pi-web --version
 ```
 
@@ -88,9 +88,9 @@ Alternatively, run the bundled server directly. From the repository root, substi
 
 ```sh
 cd dist
-sha256sum -c another-pi-web-0.1.1.tar.gz.sha256 &&
-tar xzf another-pi-web-0.1.1.tar.gz &&
-ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun --no-env-file another-pi-web-0.1.1/dist/server.js
+sha256sum -c another-pi-web-0.1.2.tar.gz.sha256 &&
+tar xzf another-pi-web-0.1.2.tar.gz &&
+ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun --no-env-file another-pi-web-0.1.2/dist/server.js
 ```
 
 ## Working across sessions
@@ -144,7 +144,11 @@ JSONL downloads require a direct local connection. Import and browser recovery r
 
 Open `/tasks` to inspect this session’s workers, including tasks started by the model. Expand a task for its model, output and conversation. You can message or cancel a live worker. In `/agents`, choose **Run a subagent** and pick the local worker or an ACP backend directly. Roles and categories are optional.
 
+For parallel tasks, open **Floating reader** and switch workers from the menu at the top. Each conversation has its own tool calls and results. The visible reader checks active tasks about every 750 ms and previews output when the backend streams it.
+
 In standard mode, the [Pi extension](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md) registers `subagent`. If another extension already owns that name, the Web tool uses `omo_subagent`. If both are taken, both existing tools stay in place. The **Pi plugin calls** section links supported `pi-subagents` calls in this conversation back to their messages. A background launch receipt does not establish that the child finished.
+
+Expand several children at once under **Pi plugin calls**. On Linux with the native Pi session directory, the workbench verifies foreground `pi-subagents` runs launched as `tasks[]` in the current process. Each open card refreshes about every 800 ms while active and shows up to 32 recent entries of 2,048 characters each. Older sessions, background runs and unverified children show only the progress and summaries the plugin supplies.
 
 To try it, ask the model to list available backends and delegate a small read-only task. Confirm the destination and prompt in the workbench. The Web tool accepts a `prompt` alone for local work or a `backend` for ACP. It also accepts `subagent_type` or `category`. Choose only one target. Set `run_in_background` to keep working while the child runs. The tool can list recent delegated tasks, query a backend's models, or use `task_id` to read output or cancel a run.
 

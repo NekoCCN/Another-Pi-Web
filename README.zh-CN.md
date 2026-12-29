@@ -70,8 +70,8 @@ ANOTHER_PI_WEB_WORKSPACES="$HOME/OpenProjects/my-project" bun run start
 
 ```sh
 bun run npm:pack
-(cd dist/npm && sha256sum -c another-pi-web-0.1.1.tgz.sha256) &&
-  npm install --global --offline --ignore-scripts ./dist/npm/another-pi-web-0.1.1.tgz
+(cd dist/npm && sha256sum -c another-pi-web-0.1.2.tgz.sha256) &&
+  npm install --global --offline --ignore-scripts ./dist/npm/another-pi-web-0.1.2.tgz
 another-pi-web --version
 ```
 
@@ -124,7 +124,11 @@ another-pi-web --version
 
 用 `/tasks` 查看本会话的子任务，包括主模型发起的任务。展开一项可查看模型、输出和子对话。任务运行期间可以发消息或取消。用 `/agents` 打开「单次派发」，直接选本机子代理或 ACP 后端，无需配置角色。
 
+同时运行多项任务时，点「悬浮阅读」，用顶部菜单切换子代理。每项都有独立的对话、工具调用和结果。窗口可见时，工作台约每 750 毫秒读取一次进行中的记录。后端提供增量输出时，命令结束前就能看到预览。
+
 在标准模式下，[Pi 扩展](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md) 注册 `subagent`。如果已有同名工具，Web 工具改用 `omo_subagent`。两个名称都被占用时保留已有工具。「Pi 插件调用」列出当前对话中可识别的 `pi-subagents` 调用，点「查看消息」可跳回原文。后台任务的工具回执只表示已返回，完成情况以任务结果为准。
+
+在「Pi 插件调用」中可同时展开多个子任务。Linux 上使用原生 Pi 会话目录时，工作台会核验当前进程启动的 `pi-subagents` 前台 `tasks[]` 任务。核验通过后，每张展开的卡片约每 800 毫秒刷新一次，最多显示最近 32 条记录，每条最多 2,048 个字符。旧会话、后台任务或无法核验归属时，只显示插件提供的进度和摘要。
 
 可以直接对主模型说「请先列出可用后端，再委派一个子代理只读检查当前项目」。在工作台核对目标和任务内容后确认。Web 工具只传 `prompt` 就会使用本机子代理。也可以用 `backend` 指定 ACP 后端，或用 `subagent_type`、`category` 选择角色或分类，三者只选一个。设置 `run_in_background` 可后台运行。工具支持列出最近的委派任务、查询后端模型，以及按 `task_id` 查看输出或取消任务。
 
