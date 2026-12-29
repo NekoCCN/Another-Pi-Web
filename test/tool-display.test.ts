@@ -3,6 +3,7 @@ import { seedOpenedSessions } from "./opened-session-fixture.ts";
 import { join } from "node:path";
 import type { Wire } from "../src/web/dom.ts";
 import { browserEvent, transcriptMessage } from "../src/protocol.ts";
+import { BoundedMessagesFrame } from "../src/bounded-messages.ts";
 import { headers as webHeaders } from "../src/web-access.ts";
 
 const chromium = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable") ?? Bun.which("google-chrome");
@@ -915,6 +916,84 @@ browserTest("Agents lists only this conversation's Pi plugin calls and jumps to 
     await browser.evaluate(`${panel}.querySelector('li:last-child button').click()`);
     await waitFor(browser, "document.activeElement.matches('.tool-summary')");
     expect(await browser.evaluate("document.activeElement.innerText")).toContain("scout");
+  });
+});
+
+test("Pi plugin summaries admit only bounded, attributed child details for live and saved calls", () => {
+  const entry = { index: 0, agent: "scout", exitCode: 0, task: "private-task", sessionFile: "/hidden/path",
+    finalOutput: "result token=private-token", messages: [{ role: "assistant", thinking: "private-thinking" }],
+    toolCalls: [{ text: "read helper.md", expandedText: "hidden" }, { text: "$ private-command" }] };
+  const details = { mode: "single", results: [entry] };
+  const receipt = { ...result("plugin", "subagent", false, "ok"), details };
+  const expected = transcriptMessage(receipt);
+  expect(JSON.stringify(expected)).not.toMatch(/private|hidden/);
+  expect(expected?.piSubagents).toMatchObject([{ index: 0, agent: "scout", progress: { status: "completed" },
+    finalOutput: "result token=[已隐藏]", toolCalls: [{ text: "read helper.md" }, { text: "bash" }] }]);
+  const rows: Wire[] = [];
+  const frame = new BoundedMessagesFrame("pi", "web", row => rows.push(row));
+  frame.write(JSON.stringify({ type: "response", command: "get_messages", id: "pi", success: true, data: { messages: [receipt] } }));
+  frame.finish();
+  expect(JSON.stringify(rows)).not.toMatch(/private|hidden/);
+  expect(transcriptMessage(rows[0])).toEqual(expected);
+  const event = { type: "tool_execution_update", toolName: "subagent", toolCallId: "plugin" };
+  const update = (partialResult: Wire) => (browserEvent({ ...event, partialResult })?.result as Wire | undefined)?.piSubagents;
+  expect(update(receipt)).toMatchObject([{ progress: { status: undefined } }]);
+  expect(update({ ...receipt, toolCallId: "other" })).toBeUndefined();
+  expect(update({ ...receipt, details: { ...details, progress: [{ index: 0, agent: "worker" }] } })).toBeUndefined();
+  for (const patch of [{ toolName: "omo_subagent" }, { partial: true }, { truncated: true },
+    { details: { ...details, results: [entry, entry] } }, { details: { ...details, asyncId: "not-finished" } }]) {
+    expect(transcriptMessage({ ...receipt, ...patch })).not.toHaveProperty("piSubagents");
+  }
+});
+
+test("Pi workflow batches bind by parent call and workflow key when every result index is zero", () => {
+  const base = { mode: "workflow", runId: "flow", results: [] };
+  const children = ["a", "b"].map((runId, i) => ({ childId: `task-${i + 1}`, state: "running", agent: "worker",
+    runId, sessionFile: "/private", activity: { currentTool: "read", toolCount: i + 1 } }));
+  const group = { version: 1, parentToolCallId: "batch", workflowRunId: "flow", children };
+  const event = { type: "tool_execution_update", toolName: "subagent", toolCallId: "batch" };
+  const live = (workflowChildren: Wire) => (browserEvent({ ...event, partialResult: {
+    details: { ...base, workflowChildren } } })?.result as Wire | undefined)?.piSubagents;
+  expect(live(group)).toMatchObject([{ index: 0, progress: { currentTool: "read", toolCount: 1 } },
+    { index: 1, progress: { currentTool: "read", toolCount: 2 } }]);
+  expect(live({ ...group, parentToolCallId: "wrong" })).toBeUndefined();
+  expect(live({ ...group, children: [children[0], children[0]] })).toBeUndefined();
+  const details = { ...base, workflowChildren: { ...group, children: children.map(c => ({ ...c, state: "completed" })) },
+    results: children.map(c => ({ index: 0, workflowKey: c.childId, runId: c.runId, agent: c.agent,
+      finalOutput: "answer " + c.runId, exitCode: 0 })).reverse() };
+  const row = transcriptMessage({ ...result("batch", "subagent", false, "ok"), details });
+  expect(row?.piSubagents).toMatchObject([{ index: 0, finalOutput: "answer a" }, { index: 1, finalOutput: "answer b" }]);
+  expect(JSON.stringify(row)).not.toMatch(/sessionFile|runId|private/);
+});
+
+browserTest("Parallel Pi plugin updates keep sibling results and open tool cards separate at 320px", async () => {
+  const task = { agent: "scout", task: "private-task" };
+  const event = { toolCallId: "batch", toolName: "subagent", args: { tasks: [task, task], async: false } };
+  await withWorkbench(320, [{ role: "user", content: "test" }], async (browser, emit) => {
+    await browser.click("#details-button");
+    await browser.click("#runtime-open-subagents");
+    emit(browserEvent({ type: "tool_execution_start", ...event })!);
+    const child = (index: number, name: string) => ({ ...task, index, status: "running", currentTool: "read",
+      recentTools: [{ tool: "ls" }], recentOutput: [name, "secret=private-token"] });
+    const update = (name: string) => emit(browserEvent({ ...event, type: "tool_execution_update",
+      partialResult: { details: { mode: "parallel", progress: [child(1, "Bravo"), child(0, name)] } } })!);
+    update("Alpha");
+    const panel = "document.querySelector('#pi-subagent-runs')";
+    const cards = panel + ".querySelectorAll('details')";
+    await waitFor(browser, cards + ".length === 2");
+    await browser.evaluate(`(() => { window.card = ${cards}[0]; card.open = true; card.querySelector("summary").focus(); })()`);
+    update("Updated Alpha");
+    await waitFor(browser, `window.card.innerText.includes('Updated Alpha')`);
+    expect(await browser.evaluate(`[card.open, document.activeElement === card.querySelector("summary"),
+      card.innerText.includes("read"), card.innerText.includes("ls"), card.innerText.includes("Bravo"),
+      ${panel}.textContent.includes("private"), ${panel}.scrollWidth <= ${panel}.clientWidth]`)).toEqual([true,true,true,true,false,false,true]);
+    emit(browserEvent({ ...event, type: "tool_execution_end", isError: true, result: { content: [text("Done")],
+      details: { mode: "parallel", results: [
+        { ...task, index: 1, exitCode: 1 }, { ...task, index: 0, exitCode: 0, finalOutput: "Alpha done" },
+      ] } } })!);
+    await waitFor(browser, "window.card.innerText.includes('Alpha done')");
+    expect(await browser.evaluate(`[card.innerText.includes("已完成"), ${cards}[1].innerText.includes("失败"),
+      ${cards}[1].textContent.includes("Alpha"), card.innerText.includes("Bravo")]`)).toEqual([true,true,false,false]);
   });
 });
 

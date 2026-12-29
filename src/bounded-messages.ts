@@ -1,5 +1,6 @@
 // allow: SIZE_OK — the single-frame lexer, path validator and row fence share a streaming cursor.
 import { genuiResult, nativeFileDetails, WebError } from "./protocol.ts";
+import { piSubagentDetails } from "./pi-subagent-progress.ts";
 import type { WireObject } from "./protocol.ts";
 import { projectMessages } from "./terminal-view.ts";
 
@@ -84,7 +85,7 @@ function allowedRow(row: WireObject, surface: Surface): WireObject {
   } else if (row.role === "toolResult") {
     for (const key of ["partial", "truncated"]) if (row[key] === true) raw[key] = true;
     const genui = genuiResult(row);
-    const details = genui ? { genui } : nativeFileDetails(row);
+    const details = genui ? { genui } : nativeFileDetails(row) ?? piSubagentDetails(row);
     if (details) raw.details = details;
   }
   return raw;

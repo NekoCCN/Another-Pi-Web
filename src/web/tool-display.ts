@@ -18,6 +18,7 @@ import type { GenuiSelection } from "./genui.ts";
 export type ToolTrace = {
   readonly id: string; readonly name: string; readonly args?: unknown; readonly output?: unknown;
   readonly genui?: unknown;
+  readonly piSubagents?: unknown;
   readonly afterMessage?: string | null;
   readonly stage: "running" | "done" | "error";
 };

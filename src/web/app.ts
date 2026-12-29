@@ -2103,6 +2103,7 @@ function onEvent(event: Wire): void {
       }
       view.tools.set(id, {
         id, name: str(event.toolName) || old?.name || "", args: event.args ?? old?.args, output: result.content ?? old?.output,
+        piSubagents: result.piSubagents,
         afterMessage,
         ...(type === "tool_execution_end" && event.isError === false && result.genui !== undefined ? { genui: result.genui } : {}),
         stage: event.isError === true ? "error" : type === "tool_execution_end" ? "done" : "running",

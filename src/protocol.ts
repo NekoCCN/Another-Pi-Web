@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { COMPOSER_FILE_LIMIT } from "./composer-attachments.ts";
+import { piSubagentDetails } from "./pi-subagent-progress.ts";
 import { genuiToolName, hasGenuiFallback, isGenuiCallId, parseGenuiSurface } from "./web/genui-schema.ts";
 
 export const sessionKey = z.uuid().brand<"WebSessionId">();
@@ -123,6 +124,8 @@ export function message(value: unknown, includeFinalDetails = true): WireObject 
       if (details) m.fileChange = pick(details, ["patch", "diff", "omitted"]);
       const genui = genuiResult(raw);
       if (genui) m.genui = genui;
+      const children = piSubagentDetails(raw);
+      if (children) m.piSubagents = children.results;
     }
   }
   if (Array.isArray(m.content)) m.content = m.content.flatMap((part: unknown) => {
@@ -351,7 +354,9 @@ export function browserEvent(value: WireObject): WireObject | undefined {
     case "tool_execution_update":
     case "tool_execution_end": {
       const result = record(value.result ?? value.partialResult);
-      const projected = result.content === undefined ? undefined : message(result, false);
+      const children = piSubagentDetails(value, result);
+      const projected = result.content === undefined && !children ? undefined : message(result, false);
+      if (projected && children) projected.piSubagents = children.results;
       if (projected && value.type === "tool_execution_end" && value.result != null && value.toolName === genuiToolName &&
           value.isError === false && value.partial !== true && value.truncated !== true && !value.errorMessage &&
           (result.role === undefined || result.role === "toolResult") &&
