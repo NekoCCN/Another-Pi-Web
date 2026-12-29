@@ -1024,11 +1024,25 @@ browserTest("Pi workflow readers poll only expanded siblings and discard results
     expect(await browser.evaluate(`[${cards}[0].innerText.includes('工具调用 · bash'),
       ${cards}[1].innerText.includes('Result 0'), ${cards}[0].innerText.includes('Task 1'),
       ${cards}[1].scrollWidth <= ${cards}[1].clientWidth]`)).toEqual([true, false, false, true]);
-    await browser.evaluate(`${cards}.forEach(card => card.open = false)`);
+    await browser.evaluate(`${cards}[0].open = false`);
+    await waitFor(browser, "!" + cards + "[0].textContent.includes('Result')");
+    const hide = (hidden: boolean) => browser.evaluate(`(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: ${hidden} });
+      document.dispatchEvent(new Event('visibilitychange'));
+    })()`);
+    await hide(true);
     await waitFor(browser, "Array.from(" + cards + ").every(card => !card.textContent.includes('Result'))");
-    const before = reads.length;
+    const before = [...counts];
     await Bun.sleep(1000);
-    expect(reads.length).toBe(before);
+    expect(counts).toEqual(before);
+    await hide(false);
+    await waitFor(browser, cards + "[1].innerText.includes('Result 1')");
+    expect(counts[0]).toBe(before[0]);
+    await browser.click("#details-dialog [data-close]");
+    await waitFor(browser, cards + ".length === 0");
+    const stopped = reads.length;
+    await Bun.sleep(1000);
+    expect(reads.length).toBe(stopped);
   }, undefined, true, body => {
     reads.push(body);
     const i = Number(body.index);
