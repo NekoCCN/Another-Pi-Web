@@ -37,7 +37,7 @@
 
 ## 快速开始
 
-准备 [Bun](https://bun.com/docs/installation) 1.3 以上和 [Pi CLI](https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent)。本项目在 Linux、Bun 1.4.5 和 Pi CLI 1.8.0 下验证。官方 npm 版 Pi 1.8.0 需要 Node.js 22.19.0 或更高版本。安装启动器需要 Node.js 18 或更高版本。在要操作的项目目录中运行以下命令。
+准备 [Bun](https://bun.com/docs/installation) 1.3 以上和 [Pi CLI](https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent)。本项目在 Linux、Bun 1.4.5 和 Pi CLI 1.8.0 下验证。官方 npm 版 Pi 1.8.0 需要 Node.js 22.19.0 或更高版本。在要操作的项目目录中运行以下命令。
 
 ```sh
 npm install -g another-pi-web

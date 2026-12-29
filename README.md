@@ -46,7 +46,7 @@ Another Pi Web connects to the installed [Pi CLI over RPC](https://github.com/ea
 
 ## Installation
 
-Install [Bun](https://bun.com/docs/installation) 1.3 or later and [Pi CLI](https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent). The tested Linux setup uses Bun 1.4.5 and the official Pi 1.8.0 npm package, which requires Node.js 22.19.0 or later. With Node.js 18 or later, install the launcher and run it from your project directory.
+Install [Bun](https://bun.com/docs/installation) 1.3 or later and [Pi CLI](https://github.com/earendil-works/pi/tree/v1.8.0/packages/coding-agent). The tested Linux setup uses Bun 1.4.5 and the official Pi 1.8.0 npm package, which requires Node.js 22.19.0 or later. Install the launcher and run it from your project directory.
 
 ```sh
 npm install -g another-pi-web
