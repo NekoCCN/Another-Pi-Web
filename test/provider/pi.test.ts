@@ -180,18 +180,45 @@ native("Pi interrupt cancels a pending subagent and never exposes the internal r
   expect(signal.aborted).toBe(true);
 }, 20_000);
 
-native("Pi preserves an existing subagent tool", async () => {
-  const calls: string[] = [];
-  const f = fixture = await loopback(`export default pi => pi.registerTool({
-    name: "subagent", label: "Existing", description: "Existing extension", parameters: { type: "object", properties: {} },
-    execute: async () => ({ content: [{ type: "text", text: "third-party result" }], details: {} })
-  })`, { async delegate() { calls.push("unexpected"); return "wrong"; } });
+const existingSubagents = (names: string[]) => `export default pi => {
+  for (const name of ${JSON.stringify(names)}) pi.registerTool({
+    name, label: name, description: "Existing extension", parameters: { type: "object", properties: {} },
+    async execute(id, input, signal, _update, ctx) {
+      const value = await ctx.ui.input(process.env.ANOTHER_PI_WEB_CHANNEL, JSON.stringify({ id, input }), { signal });
+      return { content: [{ type: "text", text: value ?? "third-party " + name }], details: {} };
+    }
+  });
+}`;
+
+native("Pi keeps a third-party subagent active and delegates only calls to the available Web alias", async () => {
+  const calls: unknown[] = [];
+  const f = fixture = await loopback(existingSubagents(["subagent"]), {
+    async delegate(_parent, id, input) { calls.push({ id, input }); return "Web result"; },
+  });
   const s = await f.open();
-  f.replies.push({ tool: "subagent", args: {} });
+  expect(activeTools(await s.request("provider_options"))).toEqual(expect.arrayContaining(["subagent", "omo_subagent"]));
+  const args = { prompt: "Inspect" };
+  f.replies.push({ tool: "subagent", args: {} }, { tool: "omo_subagent", args });
   const settled = f.next("agent_settled");
   await s.request("prompt", { message: "Use existing extension" });
   await settled;
-  expect(JSON.stringify(f.requests[1])).toContain("third-party result");
+  expect(JSON.stringify(f.requests[1])).toContain("third-party subagent");
+  expect(JSON.stringify(f.requests[2])).toContain("Web result");
+  expect(calls).toEqual([{ id: "mock2", input: args }]);
+}, 20_000);
+
+native("Pi never overrides either name when both subagent tools already exist", async () => {
+  const calls: string[] = [];
+  const f = fixture = await loopback(existingSubagents(["subagent", "omo_subagent"]), {
+    async delegate() { calls.push("unexpected"); return "wrong"; },
+  });
+  const s = await f.open();
+  f.replies.push({ tool: "subagent", args: {} }, { tool: "omo_subagent", args: {} });
+  const settled = f.next("agent_settled");
+  await s.request("prompt", { message: "Use both existing extensions" });
+  await settled;
+  expect(JSON.stringify(f.requests[2])).toContain("third-party subagent");
+  expect(JSON.stringify(f.requests[2])).toContain("third-party omo_subagent");
   expect(calls).toEqual([]);
 }, 20_000);
 

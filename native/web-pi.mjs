@@ -6,6 +6,7 @@ import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/
 import { subagentTool } from "./web-subagent.mjs";
 
 const readOnly = new Set(["read", "grep", "find", "ls"]);
+const subagentNames = [subagentTool.name, "omo_subagent"];
 const settingsTag = "another-pi-web.settings";
 const text = { type: "string", minLength: 1, maxLength: 240 };
 
@@ -39,8 +40,10 @@ function addTools(pi, channel) {
     pi.registerTool(definition);
     local.add(definition.name);
   }
-  if (process.env.ANOTHER_PI_WEB_SUBAGENT === "1" && !names.has(subagentTool.name)) registerTool({
+  const subagent = subagentNames.find(name => !names.has(name));
+  if (process.env.ANOTHER_PI_WEB_SUBAGENT === "1" && subagent) registerTool({
     ...subagentTool,
+    name: subagent,
     async execute(id, input, signal, _update, ctx) {
       // The Web peer consumes this private request before it can become a dialog.
       const value = await ctx.ui.input(channel, JSON.stringify({ id, input }), { signal });
@@ -289,7 +292,8 @@ export default function webPi(pi) {
     if (["read", "plan", "chat"].includes(saved?.mode)) applyMode(saved.mode);
     // A fresh or reloaded child has no tool authority until the parent snapshot is applied.
     if (child) pi.setActiveTools([]);
-    post(ctx, { kind: "ready", mode, cwd: ctx.cwd, id: ctx.sessionManager.getSessionId(), subagent: localTools.has(subagentTool.name) });
+    post(ctx, { kind: "ready", mode, cwd: ctx.cwd, id: ctx.sessionManager.getSessionId(),
+      subagent: subagentNames.find(name => localTools.has(name)) });
   });
   pi.on("session_tree", () => { if (mode !== "standard") applyMode(mode); });
   pi.on("before_agent_start", event => {

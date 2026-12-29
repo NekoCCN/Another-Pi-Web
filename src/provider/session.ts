@@ -42,7 +42,7 @@ export class PiSession {
   readonly #userShell: UserShell;
   #userShellRow?: WireObject;
   readonly #partial = new PartialMessage();
-  #bridge?: { cwd: string; id: string; mode: string; subagent: boolean };
+  #bridge?: { cwd: string; id: string; mode: string; subagent?: string };
   #treeBusy = false;
   #stats?: Promise<WireObject>;
   #queue: WireObject[] = [];
@@ -186,7 +186,7 @@ export class PiSession {
           ({ text: str(item) || str(record(item).text), requestedMode: key === "steering" ? "steer" : "followUp", state: "queued" })));
         break;
       case "tool_execution_start":
-        if (frame.toolName === "subagent" && this.#bridge?.subagent && this.#currentTurnId &&
+        if (this.#bridge?.subagent && frame.toolName === this.#bridge.subagent && this.#currentTurnId &&
             this.#delegations.size < maxControls && !this.#delegations.has(str(frame.toolCallId))) {
           this.#delegations.set(str(frame.toolCallId), null);
         }
@@ -197,7 +197,7 @@ export class PiSession {
         }
         break;
       case "tool_execution_end":
-        if (frame.toolName === "subagent") {
+        if (this.#bridge?.subagent && frame.toolName === this.#bridge.subagent) {
           this.#delegations.get(str(frame.toolCallId))?.abort();
           this.#delegations.delete(str(frame.toolCallId));
         }
@@ -249,7 +249,8 @@ export class PiSession {
       let value: WireObject;
       try { value = record(JSON.parse(str(frame.statusText))); } catch { return; }
       if (value.kind === "ready") {
-        this.#bridge = { id: str(value.id), cwd: str(value.cwd), mode: str(value.mode), subagent: value.subagent === true };
+        const subagent = value.subagent === "subagent" || value.subagent === "omo_subagent" ? value.subagent : undefined;
+        this.#bridge = { id: str(value.id), cwd: str(value.cwd), mode: str(value.mode), subagent };
       } else if (value.kind === "receipt") {
         const receipt = this.#receipts.get(str(value.id));
         if (receipt) receipt.data = record(value.data);
